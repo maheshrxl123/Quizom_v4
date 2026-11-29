@@ -1,0 +1,81 @@
+import type { ExamPackDefinition } from '../types';
+
+export const bankingExamPack: ExamPackDefinition = {
+  packKey: 'banking',
+  name_en: 'Banking Exam Pack',
+  name_hi: 'बैंकिंग परीक्षा पैक',
+  summary_en: 'IBPS PO/Clerk, SBI PO/Clerk, RBI — sectional timing and sectional cut-off rules.',
+  summary_hi: 'IBPS PO/Clerk, SBI PO/Clerk, RBI — सेक्शनल टाइमिंग और सेक्शनल कटऑफ़ नियम।',
+  category: {
+    key: 'banking_exams',
+    name_en: 'Banking & Insurance',
+    name_hi: 'बैंकिंग एवं बीमा',
+    description_en: 'IBPS, SBI and RBI competitive examinations',
+    description_hi: 'IBPS, SBI और RBI प्रतियोगी परीक्षाएँ',
+    sort_order: 2,
+  },
+  subcategory: {
+    key: 'banking_po_clerk',
+    name_en: 'PO & Clerk Prelims / Mains',
+    name_hi: 'पीओ और क्लर्क परीक्षाएँ',
+    sort_order: 1,
+  },
+  exams: [
+    {
+      key: 'ibps_po_prelims',
+      name_en: 'IBPS PO Prelims',
+      name_hi: 'आईबीपीएस पीओ प्रारंभिक',
+      description_en: '100 questions, 60 minutes with 20-min sectional timing, +1 / -0.25',
+      description_hi: '100 प्रश्न, 20 मिनट प्रति सेक्शन, +1 / -0.25 अंकन',
+      config: {
+        duration_minutes: 60,
+        default_marks: 1,
+        default_negative_marks: 0.25,
+        passing_percent: 35,
+        supported_question_types: ['single_mcq', 'statement_mcq'],
+        sectional_timing_enabled: true,
+        allow_section_switch: false,
+        navigation_mode: 'sequential_section',
+        rules: { stage: 'Prelims', sectionalCutoff: true },
+      },
+      subjects: [
+        { key: 'english', name_en: 'English Language', name_hi: 'अंग्रेजी भाषा', sort_order: 1 },
+        { key: 'quant', name_en: 'Quantitative Aptitude', name_hi: 'संख्यात्मक अभियोग्यता', sort_order: 2 },
+        { key: 'reasoning', name_en: 'Reasoning Ability', name_hi: 'तर्क क्षमता', sort_order: 3 },
+      ],
+      sections: [
+        { key: 'sec_english', subject_key: 'english', name_en: 'English Language', name_hi: 'अंग्रेजी', sort_order: 1, question_count: 30, duration_minutes: 20, marks_per_question: 1, negative_marks: 0.25, cutoff_percent: 30 },
+        { key: 'sec_quant', subject_key: 'quant', name_en: 'Quantitative Aptitude', name_hi: 'गणित', sort_order: 2, question_count: 35, duration_minutes: 20, marks_per_question: 1, negative_marks: 0.25, cutoff_percent: 30 },
+        { key: 'sec_reasoning', subject_key: 'reasoning', name_en: 'Reasoning Ability', name_hi: 'तर्कशक्ति', sort_order: 3, question_count: 35, duration_minutes: 20, marks_per_question: 1, negative_marks: 0.25, cutoff_percent: 30 },
+      ],
+    },
+    {
+      key: 'sbi_clerk_prelims',
+      name_en: 'SBI Clerk Prelims',
+      name_hi: 'एसबीआई क्लर्क प्रारंभिक',
+      description_en: '100 questions, 60 minutes with sectional timing, +1 / -0.25',
+      description_hi: '100 प्रश्न, 60 मिनट (सेक्शनल समय), +1 / -0.25',
+      config: {
+        duration_minutes: 60,
+        default_marks: 1,
+        default_negative_marks: 0.25,
+        passing_percent: 35,
+        supported_question_types: ['single_mcq'],
+        sectional_timing_enabled: true,
+        allow_section_switch: false,
+        navigation_mode: 'sequential_section',
+        rules: { stage: 'Prelims', sectionalCutoff: false },
+      },
+      subjects: [
+        { key: 'english', name_en: 'English Language', name_hi: 'अंग्रेजी भाषा', sort_order: 1 },
+        { key: 'numerical', name_en: 'Numerical Ability', name_hi: 'संख्यात्मक क्षमता', sort_order: 2 },
+        { key: 'reasoning', name_en: 'Reasoning Ability', name_hi: 'तर्क क्षमता', sort_order: 3 },
+      ],
+      sections: [
+        { key: 'sec_english', subject_key: 'english', name_en: 'English Language', name_hi: 'अंग्रेजी', sort_order: 1, question_count: 30, duration_minutes: 20, marks_per_question: 1, negative_marks: 0.25, cutoff_percent: null },
+        { key: 'sec_numerical', subject_key: 'numerical', name_en: 'Numerical Ability', name_hi: 'संख्यात्मक क्षमता', sort_order: 2, question_count: 35, duration_minutes: 20, marks_per_question: 1, negative_marks: 0.25, cutoff_percent: null },
+        { key: 'sec_reasoning', subject_key: 'reasoning', name_en: 'Reasoning Ability', name_hi: 'तर्क क्षमता', sort_order: 3, question_count: 35, duration_minutes: 20, marks_per_question: 1, negative_marks: 0.25, cutoff_percent: null },
+      ],
+    },
+  ],
+};

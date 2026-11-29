@@ -1,0 +1,82 @@
+import type { ExamPackDefinition } from '../types';
+
+export const stateExamsPack: ExamPackDefinition = {
+  packKey: 'state_exams',
+  name_en: 'State Exams Pack',
+  name_hi: 'राज्य परीक्षा पैक',
+  summary_en: 'State PSC, State Police and TET — bilingual regional & language taxonomy.',
+  summary_hi: 'राज्य पीएससी, राज्य पुलिस और टीईटी — द्विभाषी एवं क्षेत्रीय पैटर्न।',
+  category: {
+    key: 'state_gov_exams',
+    name_en: 'State Government Exams',
+    name_hi: 'राज्य स्तरीय सरकारी परीक्षाएँ',
+    description_en: 'State PSC, Police Constable/SI, and Teacher Eligibility Tests',
+    description_hi: 'राज्य लोक सेवा आयोग, पुलिस एवं शिक्षक पात्रता परीक्षाएँ',
+    sort_order: 6,
+  },
+  subcategory: {
+    key: 'state_psc_tet_police',
+    name_en: 'State PSC, Police & TET',
+    name_hi: 'राज्य पीएससी, पुलिस एवं टीईटी',
+    sort_order: 1,
+  },
+  exams: [
+    {
+      key: 'state_psc_prelims',
+      name_en: 'State PSC Prelims',
+      name_hi: 'राज्य पीएससी प्रारंभिक',
+      description_en: '150 questions, 120 minutes, +1 / -0.33 marking',
+      description_hi: '150 प्रश्न, 120 मिनट, +1 / -0.33 अंकन',
+      config: {
+        duration_minutes: 120,
+        default_marks: 1,
+        default_negative_marks: 0.33,
+        passing_percent: 35,
+        supported_question_types: ['single_mcq', 'statement_mcq'],
+        sectional_timing_enabled: false,
+        allow_section_switch: true,
+        navigation_mode: 'free',
+        rules: { regionalLanguageSupport: true },
+      },
+      subjects: [
+        { key: 'state_gk', name_en: 'State GK & Culture', name_hi: 'राज्य सामान्य ज्ञान एवं संस्कृति', sort_order: 1 },
+        { key: 'general_studies', name_en: 'General Studies', name_hi: 'सामान्य अध्ययन', sort_order: 2 },
+        { key: 'hindi_language', name_en: 'Hindi Language', name_hi: 'हिन्दी भाषा', sort_order: 3 },
+      ],
+      sections: [
+        { key: 'sec_gs', subject_key: 'general_studies', name_en: 'General Studies', name_hi: 'सामान्य अध्ययन', sort_order: 1, question_count: 100, duration_minutes: null, marks_per_question: 1, negative_marks: 0.33, cutoff_percent: null },
+        { key: 'sec_state_gk', subject_key: 'state_gk', name_en: 'State Specific GK', name_hi: 'राज्य विशेष ज्ञान', sort_order: 2, question_count: 50, duration_minutes: null, marks_per_question: 1, negative_marks: 0.33, cutoff_percent: null },
+      ],
+    },
+    {
+      key: 'state_tet',
+      name_en: 'State TET / Teaching Eligibility',
+      name_hi: 'राज्य टीईटी (TET)',
+      description_en: '150 questions, 150 minutes, +1 / 0 negative marking',
+      description_hi: '150 प्रश्न, 150 मिनट, +1 / कोई नेगेटिव मार्किंग नहीं',
+      config: {
+        duration_minutes: 150,
+        default_marks: 1,
+        default_negative_marks: 0,
+        passing_percent: 60,
+        supported_question_types: ['single_mcq'],
+        sectional_timing_enabled: false,
+        allow_section_switch: true,
+        navigation_mode: 'free',
+        rules: { qualifyingPercent: 60 },
+      },
+      subjects: [
+        { key: 'cdp', name_en: 'Child Development & Pedagogy', name_hi: 'बाल विकास एवं शिक्षणशास्त्र', sort_order: 1 },
+        { key: 'lang_1', name_en: 'Language I (Hindi)', name_hi: 'भाषा I (हिन्दी)', sort_order: 2 },
+        { key: 'lang_2', name_en: 'Language II (English)', name_hi: 'भाषा II (अंग्रेजी)', sort_order: 3 },
+        { key: 'evs_math', name_en: 'Mathematics & Environmental Studies', name_hi: 'गणित एवं पर्यावरण अध्ययन', sort_order: 4 },
+      ],
+      sections: [
+        { key: 'sec_cdp', subject_key: 'cdp', name_en: 'Child Development', name_hi: 'बाल विकास', sort_order: 1, question_count: 30, duration_minutes: null, marks_per_question: 1, negative_marks: 0, cutoff_percent: null },
+        { key: 'sec_l1', subject_key: 'lang_1', name_en: 'Language I', name_hi: 'भाषा I', sort_order: 2, question_count: 30, duration_minutes: null, marks_per_question: 1, negative_marks: 0, cutoff_percent: null },
+        { key: 'sec_l2', subject_key: 'lang_2', name_en: 'Language II', name_hi: 'भाषा II', sort_order: 3, question_count: 30, duration_minutes: null, marks_per_question: 1, negative_marks: 0, cutoff_percent: null },
+        { key: 'sec_em', subject_key: 'evs_math', name_en: 'Math & EVS', name_hi: 'गणित एवं पर्यावरण', sort_order: 4, question_count: 60, duration_minutes: null, marks_per_question: 1, negative_marks: 0, cutoff_percent: null },
+      ],
+    },
+  ],
+};

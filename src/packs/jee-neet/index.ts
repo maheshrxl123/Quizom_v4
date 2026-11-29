@@ -1,0 +1,81 @@
+import type { ExamPackDefinition } from '../types';
+
+export const jeeNeetExamPack: ExamPackDefinition = {
+  packKey: 'jee_neet',
+  name_en: 'JEE & NEET Exam Pack',
+  name_hi: 'जेईई एवं नीट परीक्षा पैक',
+  summary_en: 'JEE Main and NEET UG — +4/-1 marking, numeric answers and multi-correct support.',
+  summary_hi: 'JEE Main और NEET UG — +4/-1 अंकन, संख्यात्मक और बहु-सही प्रश्न।',
+  category: {
+    key: 'engineering_medical',
+    name_en: 'Engineering & Medical (JEE / NEET)',
+    name_hi: 'इंजीनियरिंग एवं मेडिकल (JEE / NEET)',
+    description_en: 'National engineering and medical entrance tests',
+    description_hi: 'राष्ट्रीय इंजीनियरिंग एवं मेडिकल प्रवेश परीक्षाएँ',
+    sort_order: 5,
+  },
+  subcategory: {
+    key: 'nta_ug',
+    name_en: 'JEE Main & NEET UG',
+    name_hi: 'जेईई मेन एवं नीट यूजी',
+    sort_order: 1,
+  },
+  exams: [
+    {
+      key: 'jee_main',
+      name_en: 'JEE Main (B.E./B.Tech)',
+      name_hi: 'जेईई मेन',
+      description_en: '75 questions, 180 minutes, +4 / -1, MCQ + Numeric questions',
+      description_hi: '75 प्रश्न, 180 मिनट, +4 / -1, बहुविकल्पीय एवं संख्यात्मक',
+      config: {
+        duration_minutes: 180,
+        default_marks: 4,
+        default_negative_marks: 1,
+        passing_percent: 35,
+        supported_question_types: ['single_mcq', 'multi_mcq', 'numeric'],
+        sectional_timing_enabled: false,
+        allow_section_switch: true,
+        navigation_mode: 'free',
+        rules: { supportsNumeric: true, supportsMultiCorrect: true },
+      },
+      subjects: [
+        { key: 'physics', name_en: 'Physics', name_hi: 'भौतिक विज्ञान', sort_order: 1 },
+        { key: 'chemistry', name_en: 'Chemistry', name_hi: 'रसायन विज्ञान', sort_order: 2 },
+        { key: 'mathematics', name_en: 'Mathematics', name_hi: 'गणित', sort_order: 3 },
+      ],
+      sections: [
+        { key: 'sec_physics', subject_key: 'physics', name_en: 'Physics', name_hi: 'भौतिक विज्ञान', sort_order: 1, question_count: 25, duration_minutes: null, marks_per_question: 4, negative_marks: 1, cutoff_percent: null },
+        { key: 'sec_chemistry', subject_key: 'chemistry', name_en: 'Chemistry', name_hi: 'रसायन विज्ञान', sort_order: 2, question_count: 25, duration_minutes: null, marks_per_question: 4, negative_marks: 1, cutoff_percent: null },
+        { key: 'sec_math', subject_key: 'mathematics', name_en: 'Mathematics', name_hi: 'गणित', sort_order: 3, question_count: 25, duration_minutes: null, marks_per_question: 4, negative_marks: 1, cutoff_percent: null },
+      ],
+    },
+    {
+      key: 'neet_ug',
+      name_en: 'NEET UG',
+      name_hi: 'नीट यूजी',
+      description_en: '180 questions, 180 minutes, +4 / -1 marking',
+      description_hi: '180 प्रश्न, 180 मिनट, +4 / -1 अंकन',
+      config: {
+        duration_minutes: 180,
+        default_marks: 4,
+        default_negative_marks: 1,
+        passing_percent: 40,
+        supported_question_types: ['single_mcq', 'statement_mcq'],
+        sectional_timing_enabled: false,
+        allow_section_switch: true,
+        navigation_mode: 'free',
+        rules: { medicalEntrance: true },
+      },
+      subjects: [
+        { key: 'physics', name_en: 'Physics', name_hi: 'भौतिक विज्ञान', sort_order: 1 },
+        { key: 'chemistry', name_en: 'Chemistry', name_hi: 'रसायन विज्ञान', sort_order: 2 },
+        { key: 'biology', name_en: 'Biology (Botany & Zoology)', name_hi: 'जीव विज्ञान', sort_order: 3 },
+      ],
+      sections: [
+        { key: 'sec_physics', subject_key: 'physics', name_en: 'Physics', name_hi: 'भौतिक विज्ञान', sort_order: 1, question_count: 45, duration_minutes: null, marks_per_question: 4, negative_marks: 1, cutoff_percent: null },
+        { key: 'sec_chemistry', subject_key: 'chemistry', name_en: 'Chemistry', name_hi: 'रसायन विज्ञान', sort_order: 2, question_count: 45, duration_minutes: null, marks_per_question: 4, negative_marks: 1, cutoff_percent: null },
+        { key: 'sec_biology', subject_key: 'biology', name_en: 'Biology', name_hi: 'जीव विज्ञान', sort_order: 3, question_count: 90, duration_minutes: null, marks_per_question: 4, negative_marks: 1, cutoff_percent: null },
+      ],
+    },
+  ],
+};
