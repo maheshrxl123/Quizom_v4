@@ -20,9 +20,14 @@ const FORBIDDEN_SECRET_PATTERNS = [
   /VAPID_PRIVATE/i,
 ];
 
+// Vercel injects VITE_VERCEL_* variables into process.env at build time.
+// These are platform CI/CD metadata, not secrets, and must not be blocked.
+const VERCEL_VITE_PREFIX = 'VITE_VERCEL_';
+
 export function validateViteEnv(envObj: Record<string, string | undefined>): void {
   for (const key of Object.keys(envObj)) {
     if (!key.startsWith('VITE_')) continue;
+    if (key.startsWith(VERCEL_VITE_PREFIX)) continue;
     if (FORBIDDEN_SECRET_PATTERNS.some((re) => re.test(key))) {
       throw new Error(
         `[Quizom Build Guard] Forbidden secret-like variable "${key}" starts with VITE_. Secrets must never be exposed to the browser.`,

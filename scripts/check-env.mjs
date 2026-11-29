@@ -76,8 +76,11 @@ checkEnvFile(path.join(root, '.env'), true);
 checkEnvFile(path.join(root, '.env.local'), true);
 scanSourceForDisallowedEnv(path.join(root, 'src'));
 
-// Also check active process.env for any leaked VITE_ secrets
+// Also check active process.env for any leaked VITE_ secrets.
+// Allow Vercel's own VITE_VERCEL_* variables (platform-injected CI/CD metadata, not secrets).
+const VERCEL_VITE_PREFIX = 'VITE_VERCEL_';
 for (const key of Object.keys(process.env)) {
+  if (key.startsWith(VERCEL_VITE_PREFIX)) continue;
   if (key.startsWith('VITE_') && !ALLOWED_TIER1_ENV.has(key)) {
     throw new Error(`[check-env] Disallowed process.env.${key}`);
   }
