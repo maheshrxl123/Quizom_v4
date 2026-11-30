@@ -1,265 +1,506 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import {
-  IconAdjustments,
   IconBook,
-  IconBookmarks,
-  IconChartBar,
+  IconCheck,
   IconChecklist,
   IconClipboardCheck,
   IconDatabaseExport,
+  IconDownload,
+  IconFileSpreadsheet,
   IconFileUpload,
-  IconHelpCircle,
   IconHistory,
   IconHome,
   IconKey,
   IconLanguage,
   IconLayoutDashboard,
+  IconLayoutSidebarLeftCollapse,
+  IconLayoutSidebarLeftExpand,
   IconListTree,
   IconLogout,
+  IconMenu2,
   IconPackage,
-  IconRepeat,
+  IconRefresh,
   IconSettings,
   IconShieldCheck,
-  IconTools,
+  IconShieldLock,
+  IconToggleLeft,
+  IconTool,
   IconUser,
   IconUsers,
-  IconWifiOff,
+  IconX,
 } from '@tabler/icons-react';
 import { useAuth } from '@/app/AuthContext';
 import { useI18n } from '@/i18n';
+import { OfflineBanner, PwaUpdateBanner } from '@/components/ui';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
+function usePwaInstallPrompt() {
+  const [deferred, setDeferred] = useState<BeforeInstallPromptEvent | null>(null);
+  useEffect(() => {
+    const handler = (e: Event) => {
+      e.preventDefault();
+      setDeferred(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('beforeinstallprompt', handler);
+    return () => window.removeEventListener('beforeinstallprompt', handler);
+  }, []);
+  const triggerInstall = async () => {
+    if (!deferred) return;
+    await deferred.prompt();
+    await deferred.userChoice;
+    setDeferred(null);
+  };
+  return { canInstall: Boolean(deferred), triggerInstall };
+}
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const { isAdmin, isModuleEnabled, publicSettings, profile } = useAuth();
-  const { locale, setLocale, t, pick } = useI18n();
-  const [isOffline, setIsOffline] = useState(() => (typeof navigator !== 'undefined' ? !navigator.onLine : false));
+  const { profile, isModuleEnabled, publicSettings, isAdmin, signOut } = useAuth();
+  const { t, locale, setLocale, pick } = useI18n();
+  const { canInstall, triggerInstall } = usePwaInstallPrompt();
+  const [railExpanded, setRailExpanded] = useState(false);
 
-  useEffect(() => {
-    const onOnline = () => setIsOffline(false);
-    const onOffline = () => setIsOffline(true);
-    window.addEventListener('online', onOnline);
-    window.addEventListener('offline', onOffline);
-    return () => {
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('offline', onOffline);
-    };
-  }, []);
+  const maintenance = publicSettings.maintenance;
+  const announcement = publicSettings.announcement;
+  const brandName = publicSettings.profile?.name || t('app.name');
 
-  // Fixed 5 student tabs (PRD 7.1): Home | Test | Course (or Practice) | Community (or Revise) | Profile
-  const coursesOn = isModuleEnabled('courses');
-  const communityOn = isModuleEnabled('community');
+  const navItems = useMemo(
+    () => [
+      { to: '/home', label: t('nav.home'), icon: IconHome, show: true },
+      { to: '/practice', label: t('nav.practice'), icon: IconBook, show: isModuleEnabled('practice') },
+      { to: '/test', label: t('nav.test'), icon: IconClipboardCheck, show: isModuleEnabled('cbt') },
+      {
+        to: '/revise',
+        label: t('nav.revise'),
+        icon: IconRefresh,
+        show: isModuleEnabled('mistakes') || isModuleEnabled('analytics'),
+      },
+      { to: '/profile', label: t('nav.profile'), icon: IconUser, show: true },
+    ],
+    [t, isModuleEnabled],
+  );
 
-  const studentTabs = [
-    { to: '/home', label: t('nav.home'), icon: IconHome },
-    { to: '/test', label: t('nav.test'), icon: IconClipboardCheck },
-    { to: coursesOn ? '/courses' : '/practice', label: coursesOn ? t('nav.course') : t('nav.practice'), icon: IconBook },
-    { to: communityOn ? '/community' : '/revise', label: communityOn ? t('nav.community') : t('nav.revise'), icon: IconRepeat },
-    { to: '/profile', label: t('nav.profile'), icon: IconUser },
-  ];
-
-  // Maintenance gate for non-admin students
-  if (publicSettings.maintenance.enabled && !isAdmin) {
+  // Maintenance mode gate for non-admin users (PRD 18.21)
+  if (maintenance?.enabled && !isAdmin) {
     return (
-      <div className="qz-shell">
+      <div className="qz-auth-shell">
         <header className="qz-topbar">
-          <strong>{publicSettings.profile.name || t('app.name')}</strong>
-          <Link to="/login" className="qz-btn qz-btn-secondary qz-btn-sm">
-            {t('auth.login')}
-          </Link>
-        </header>
-        <main className="qz-container" style={{ maxWidth: 540, marginTop: 40 }}>
-          <div className="qz-card qz-stack">
-            <h2>{t('admin.maintenance')}</h2>
-            <p>{pick(publicSettings.maintenance.message_en, publicSettings.maintenance.message_hi)}</p>
+          <div className="qz-brand">
+            <span className="qz-brand-mark">Q</span>
+            <span>{brandName}</span>
           </div>
-        </main>
+          <div className="qz-topbar-right">
+            <button
+              type="button"
+              className="qz-btn qz-btn-ghost qz-btn-sm"
+              onClick={() => setLocale(locale === 'en' ? 'hi' : 'en')}
+            >
+              <IconLanguage size={16} />
+              {locale === 'en' ? 'हिन्दी' : 'EN'}
+            </button>
+          </div>
+        </header>
+        <div className="qz-auth-main">
+          <div className="qz-auth-card qz-stack" style={{ textAlign: 'center', alignItems: 'center' }}>
+            <div className="qz-empty-icon">
+              <IconTool size={24} />
+            </div>
+            <h1 className="qz-page-title">{t('app.maintenanceTitle')}</h1>
+            <p className="qz-muted" style={{ margin: 0 }}>
+              {pick(maintenance.message_en || t('app.maintenanceBody'), maintenance.message_hi)}
+            </p>
+            <div className="qz-row" style={{ justifyContent: 'center', marginTop: 6 }}>
+              {profile ? (
+                <button type="button" className="qz-btn qz-btn-secondary" onClick={() => void signOut()}>
+                  <IconLogout size={16} /> {t('nav.logout')}
+                </button>
+              ) : (
+                <Link to="/login" className="qz-btn qz-btn-secondary">
+                  {t('auth.login')}
+                </Link>
+              )}
+            </div>
+          </div>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="qz-shell">
-      {isOffline && (
-        <div className="qz-banner qz-banner-warning" role="status">
-          <span className="qz-row">
-            <IconWifiOff size={18} aria-hidden="true" />
-            {t('app.offlineBanner')}
-          </span>
-        </div>
-      )}
-
-      {publicSettings.announcement.enabled && (
-        <div className="qz-banner qz-banner-info">
-          <span>{pick(publicSettings.announcement.text_en, publicSettings.announcement.text_hi)}</span>
-        </div>
-      )}
-
+    <div className={`qz-shell ${railExpanded ? 'qz-shell--rail-expanded' : ''}`}>
       <header className="qz-topbar">
-        <Link to="/home" className="qz-row" style={{ textDecoration: 'none', color: 'var(--text)' }}>
-          <span
-            style={{
-              width: 32,
-              height: 32,
-              borderRadius: 8,
-              background: 'var(--primary)',
-              color: 'var(--white)',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontWeight: 600,
-            }}
+        <div className="qz-topbar-left">
+          <button
+            type="button"
+            className="qz-btn qz-btn-ghost qz-btn-icon qz-rail-toggle-btn"
+            onClick={() => setRailExpanded((v) => !v)}
+            aria-label={railExpanded ? 'Collapse sidebar' : 'Expand sidebar'}
+            title={railExpanded ? 'Collapse sidebar' : 'Expand sidebar'}
           >
-            Q
-          </span>
-          <strong>{publicSettings.profile.name || 'Quizom'}</strong>
-        </Link>
+            {railExpanded ? <IconLayoutSidebarLeftCollapse size={18} /> : <IconLayoutSidebarLeftExpand size={18} />}
+          </button>
+          <Link to="/home" className="qz-brand">
+            <span className="qz-brand-mark">Q</span>
+            <span>{brandName}</span>
+          </Link>
+        </div>
 
-        <div className="qz-row">
+        <div className="qz-topbar-right">
+          {canInstall && (
+            <button type="button" className="qz-btn qz-btn-secondary qz-btn-sm qz-hide-xs" onClick={triggerInstall}>
+              <IconDownload size={15} />
+              <span>{t('app.installApp')}</span>
+            </button>
+          )}
           <button
             type="button"
             className="qz-btn qz-btn-ghost qz-btn-sm"
-            aria-label={t('app.language')}
             onClick={() => setLocale(locale === 'en' ? 'hi' : 'en')}
+            aria-label="Toggle language"
           >
-            <IconLanguage size={18} aria-hidden="true" />
+            <IconLanguage size={16} />
             <span>{locale === 'en' ? 'हिन्दी' : 'EN'}</span>
           </button>
-
           {isAdmin && (
             <Link to="/admin" className="qz-btn qz-btn-secondary qz-btn-sm">
-              <IconShieldCheck size={16} aria-hidden="true" />
-              <span>{t('nav.admin')}</span>
+              <IconShieldCheck size={16} />
+              <span className="qz-hide-xs">{t('nav.admin')}</span>
             </Link>
           )}
-
-          {profile?.handle && <span className="qz-muted">@{profile.handle}</span>}
+          {profile?.handle && (
+            <Link
+              to="/profile"
+              className="qz-muted qz-hide-xs"
+              style={{ fontSize: 13, fontWeight: 500, paddingLeft: 4 }}
+            >
+              @{profile.handle}
+            </Link>
+          )}
         </div>
       </header>
 
-      <div className="qz-main-wrap">
-        <aside className="qz-sidebar" aria-label="Primary navigation">
-          {studentTabs.map((item) => {
+      <PwaUpdateBanner />
+      <OfflineBanner />
+
+      {announcement?.enabled && (announcement.text_en || announcement.text_hi) && (
+        <div className={`qz-banner qz-banner-${announcement.tone || 'info'}`}>
+          <span>{pick(announcement.text_en, announcement.text_hi)}</span>
+        </div>
+      )}
+
+      <div className="qz-body">
+        <aside className="qz-sidebar" aria-label="Main navigation">
+          {navItems
+            .filter((i) => i.show)
+            .map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  title={item.label}
+                  className={({ isActive }) => `qz-sidebar-link ${isActive ? 'active' : ''}`}
+                >
+                  <Icon size={20} stroke={1.8} />
+                  <span>{item.label}</span>
+                </NavLink>
+              );
+            })}
+        </aside>
+
+        <main className="qz-main">
+          <div className="qz-container">{children}</div>
+        </main>
+      </div>
+
+      <nav className="qz-bottom-nav" aria-label="Mobile navigation">
+        {navItems
+          .filter((i) => i.show)
+          .map((item) => {
             const Icon = item.icon;
             return (
               <NavLink
                 key={item.to}
                 to={item.to}
-                className={({ isActive }) => `qz-sidebar-link ${isActive ? 'active' : ''}`}
+                className={({ isActive }) => `qz-bottom-link ${isActive ? 'active' : ''}`}
               >
-                <Icon size={20} aria-hidden="true" />
+                <Icon size={20} stroke={1.8} />
                 <span>{item.label}</span>
               </NavLink>
             );
           })}
-          <NavLink
-            to="/analytics"
-            className={({ isActive }) => `qz-sidebar-link ${isActive ? 'active' : ''}`}
-          >
-            <IconChartBar size={20} aria-hidden="true" />
-            <span>{t('nav.analytics')}</span>
-          </NavLink>
-          <NavLink
-            to="/bookmarks"
-            className={({ isActive }) => `qz-sidebar-link ${isActive ? 'active' : ''}`}
-          >
-            <IconBookmarks size={20} aria-hidden="true" />
-            <span>{t('nav.bookmarks')}</span>
-          </NavLink>
-          <NavLink
-            to="/legal"
-            className={({ isActive }) => `qz-sidebar-link ${isActive ? 'active' : ''}`}
-          >
-            <IconHelpCircle size={20} aria-hidden="true" />
-            <span>{t('nav.legal')}</span>
-          </NavLink>
-        </aside>
-
-        <main className="qz-content">{children}</main>
-      </div>
-
-      <nav className="qz-bottom-nav" aria-label="Bottom navigation">
-        {studentTabs.map((item) => {
-          const Icon = item.icon;
-          return (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              className={({ isActive }) => `qz-nav-item ${isActive ? 'active' : ''}`}
-            >
-              <Icon size={22} aria-hidden="true" />
-              <span>{item.label}</span>
-            </NavLink>
-          );
-        })}
       </nav>
     </div>
   );
+}
+
+// ---------------------------------------------------------------------------
+// Admin Panel Shell (Responsive mobile drawer + tablet rail + desktop sidebar)
+// ---------------------------------------------------------------------------
+interface AdminNavGroup {
+  group: string;
+  items: Array<{
+    to: string;
+    label: string;
+    icon: React.ComponentType<{ size?: number | string; stroke?: number | string }>;
+    end?: boolean;
+    show: boolean;
+  }>;
 }
 
 export function AdminShell({ children }: { children: React.ReactNode }) {
   const { isSuperAdmin, hasScope, isModuleEnabled, signOut } = useAuth();
   const { t, locale, setLocale } = useI18n();
   const location = useLocation();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [railExpanded, setRailExpanded] = useState(false);
 
-  const links = [
-    { to: '/admin', label: t('admin.dashboard'), icon: IconLayoutDashboard, show: true, end: true },
-    { to: '/admin/taxonomy', label: t('admin.taxonomy'), icon: IconListTree, show: hasScope('content') },
-    { to: '/admin/exam-packs', label: t('admin.examPacks'), icon: IconPackage, show: isSuperAdmin || hasScope('content') },
-    { to: '/admin/questions', label: t('admin.questions'), icon: IconHelpCircle, show: hasScope('content') },
-    { to: '/admin/review', label: t('admin.review'), icon: IconChecklist, show: hasScope('review') || isSuperAdmin },
-    { to: '/admin/tests', label: t('admin.tests'), icon: IconClipboardCheck, show: hasScope('content') },
-    { to: '/admin/import', label: t('admin.bulkImport'), icon: IconFileUpload, show: hasScope('content') },
-    { to: '/admin/export', label: t('admin.export'), icon: IconDatabaseExport, show: isSuperAdmin && isModuleEnabled('backup') },
-    { to: '/admin/students', label: t('admin.students'), icon: IconUsers, show: hasScope('support') },
-    { to: '/admin/admins', label: t('admin.admins'), icon: IconShieldCheck, show: isSuperAdmin },
-    { to: '/admin/modules', label: t('admin.modules'), icon: IconAdjustments, show: isSuperAdmin },
-    { to: '/admin/integrations', label: t('admin.integrations'), icon: IconKey, show: isSuperAdmin },
-    { to: '/admin/settings', label: t('admin.settings'), icon: IconSettings, show: isSuperAdmin },
-    { to: '/admin/audit', label: t('admin.audit'), icon: IconHistory, show: isSuperAdmin || hasScope('content') },
-    { to: '/admin/maintenance', label: t('admin.maintenance'), icon: IconTools, show: isSuperAdmin },
-  ].filter((l) => l.show);
+  // Close mobile drawer when route changes
+  useEffect(() => {
+    setDrawerOpen(false);
+  }, [location.pathname]);
+
+  // Escape key closes mobile drawer
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDrawerOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [drawerOpen]);
+
+  const groups: AdminNavGroup[] = useMemo(
+    () => [
+      {
+        group: 'Overview',
+        items: [
+          { to: '/admin', label: t('admin.dashboard'), icon: IconLayoutDashboard, end: true, show: true },
+        ],
+      },
+      {
+        group: 'Content & Exams',
+        items: [
+          { to: '/admin/exam-packs', label: t('admin.examPacks'), icon: IconPackage, show: hasScope('content') },
+          { to: '/admin/taxonomy', label: t('admin.taxonomy'), icon: IconListTree, show: hasScope('content') },
+          { to: '/admin/questions', label: t('admin.questions'), icon: IconFileSpreadsheet, show: hasScope('content') },
+          { to: '/admin/review', label: t('admin.review'), icon: IconChecklist, show: hasScope('review') },
+          { to: '/admin/tests', label: t('admin.tests'), icon: IconClipboardCheck, show: hasScope('content') },
+          { to: '/admin/import', label: t('admin.bulkImport'), icon: IconFileUpload, show: hasScope('content') },
+        ],
+      },
+      {
+        group: 'Users & Access',
+        items: [
+          { to: '/admin/students', label: t('admin.students'), icon: IconUsers, show: hasScope('support') },
+          { to: '/admin/admins', label: t('admin.admins'), icon: IconShieldLock, show: isSuperAdmin },
+        ],
+      },
+      {
+        group: 'Platform Control',
+        items: [
+          { to: '/admin/modules', label: t('admin.modules'), icon: IconToggleLeft, show: isSuperAdmin },
+          { to: '/admin/integrations', label: t('admin.integrations'), icon: IconKey, show: isSuperAdmin },
+          { to: '/admin/settings', label: t('admin.settings'), icon: IconSettings, show: isSuperAdmin },
+          { to: '/admin/audit', label: t('admin.auditLog'), icon: IconHistory, show: isSuperAdmin },
+          { to: '/admin/maintenance', label: t('admin.maintenance'), icon: IconTool, show: isSuperAdmin },
+          {
+            to: '/admin/export',
+            label: t('admin.export'),
+            icon: IconDatabaseExport,
+            show: isSuperAdmin && isModuleEnabled('backup'),
+          },
+        ],
+      },
+    ],
+    [t, hasScope, isSuperAdmin, isModuleEnabled],
+  );
+
+  const renderLinks = (showGroupLabels: boolean) => (
+    <>
+      {groups.map((g) => {
+        const visible = g.items.filter((i) => i.show);
+        if (visible.length === 0) return null;
+        return (
+          <React.Fragment key={g.group}>
+            {showGroupLabels && <div className="qz-sidebar-group-label">{g.group}</div>}
+            {visible.map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.end}
+                  title={item.label}
+                  className={({ isActive }) => `qz-sidebar-link ${isActive ? 'active' : ''}`}
+                >
+                  <Icon size={18} stroke={1.8} />
+                  <span>{item.label}</span>
+                </NavLink>
+              );
+            })}
+          </React.Fragment>
+        );
+      })}
+    </>
+  );
 
   return (
-    <div className="qz-shell">
+    <div className={`qz-shell ${railExpanded ? 'qz-shell--rail-expanded' : ''}`}>
       <header className="qz-topbar">
-        <div className="qz-row">
-          <Link to="/admin" style={{ fontWeight: 600, color: 'var(--text)' }}>
-            {t('admin.title')}
+        <div className="qz-topbar-left">
+          <button
+            type="button"
+            className="qz-btn qz-btn-ghost qz-btn-icon qz-mobile-menu-btn"
+            onClick={() => setDrawerOpen(true)}
+            aria-label="Open admin navigation"
+          >
+            <IconMenu2 size={20} />
+          </button>
+          <button
+            type="button"
+            className="qz-btn qz-btn-ghost qz-btn-icon qz-rail-toggle-btn"
+            onClick={() => setRailExpanded((v) => !v)}
+            aria-label={railExpanded ? 'Collapse sidebar' : 'Expand sidebar'}
+            title={railExpanded ? 'Collapse sidebar' : 'Expand sidebar'}
+          >
+            {railExpanded ? <IconLayoutSidebarLeftCollapse size={18} /> : <IconLayoutSidebarLeftExpand size={18} />}
+          </button>
+          <Link to="/admin" className="qz-brand">
+            <span className="qz-brand-mark">Q</span>
+            <span>Quizom</span>
+            <span className="qz-brand-subtitle qz-hide-xs">{t('admin.title')}</span>
           </Link>
         </div>
-        <div className="qz-row">
+
+        <div className="qz-topbar-right">
           <button
             type="button"
             className="qz-btn qz-btn-ghost qz-btn-sm"
             onClick={() => setLocale(locale === 'en' ? 'hi' : 'en')}
+            aria-label="Toggle language"
           >
-            <IconLanguage size={18} aria-hidden="true" />
+            <IconLanguage size={16} />
             <span>{locale === 'en' ? 'हिन्दी' : 'EN'}</span>
           </button>
           <Link to="/home" className="qz-btn qz-btn-secondary qz-btn-sm">
-            Student View
+            <IconHome size={15} />
+            <span className="qz-hide-xs">{t('admin.backToStudent')}</span>
           </Link>
-          <button type="button" className="qz-btn qz-btn-ghost qz-btn-sm" onClick={() => void signOut()}>
-            <IconLogout size={16} aria-hidden="true" />
+          <button
+            type="button"
+            className="qz-btn qz-btn-ghost qz-btn-icon"
+            onClick={() => void signOut()}
+            aria-label={t('nav.logout')}
+            title={t('nav.logout')}
+          >
+            <IconLogout size={18} />
           </button>
         </div>
       </header>
 
-      <div className="qz-main-wrap">
+      <PwaUpdateBanner />
+      <OfflineBanner />
+
+      {/* Mobile slide-over drawer for Admin Panel */}
+      {drawerOpen && (
+        <div
+          className="qz-drawer-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Admin navigation"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDrawerOpen(false);
+          }}
+        >
+          <div className="qz-drawer">
+            <div className="qz-drawer-header">
+              <div className="qz-brand">
+                <span className="qz-brand-mark">Q</span>
+                <span>{t('admin.title')}</span>
+              </div>
+              <button
+                type="button"
+                className="qz-btn qz-btn-ghost qz-btn-icon"
+                onClick={() => setDrawerOpen(false)}
+                aria-label="Close navigation"
+              >
+                <IconX size={18} />
+              </button>
+            </div>
+            <div className="qz-drawer-body">
+              {groups.map((g) => {
+                const visible = g.items.filter((i) => i.show);
+                if (visible.length === 0) return null;
+                return (
+                  <React.Fragment key={g.group}>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 600,
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.06em',
+                        color: 'var(--text-muted)',
+                        padding: '10px 10px 4px',
+                      }}
+                    >
+                      {g.group}
+                    </div>
+                    {visible.map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <NavLink
+                          key={item.to}
+                          to={item.to}
+                          end={item.end}
+                          className={({ isActive }) => `qz-sidebar-link ${isActive ? 'active' : ''}`}
+                          style={{ justifyContent: 'flex-start', display: 'flex' }}
+                        >
+                          <Icon size={18} stroke={1.8} />
+                          <span style={{ display: 'inline' }}>{item.label}</span>
+                        </NavLink>
+                      );
+                    })}
+                  </React.Fragment>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="qz-body">
         <aside className="qz-sidebar" aria-label="Admin navigation">
-          {links.map((item) => {
-            const Icon = item.icon;
-            const active = item.end ? location.pathname === item.to : location.pathname.startsWith(item.to);
-            return (
-              <Link key={item.to} to={item.to} className={`qz-sidebar-link ${active ? 'active' : ''}`}>
-                <Icon size={20} aria-hidden="true" />
-                <span>{item.label}</span>
-              </Link>
-            );
-          })}
+          {renderLinks(true)}
         </aside>
-        <main className="qz-content">{children}</main>
+        <main className="qz-main qz-main--admin">
+          <div className="qz-container">{children}</div>
+        </main>
       </div>
     </div>
   );
+}
+
+export function RequireModule({ moduleKey, children }: { moduleKey: string; children: React.ReactNode }) {
+  const { isModuleEnabled } = useAuth();
+  const { t } = useI18n();
+  if (!isModuleEnabled(moduleKey)) {
+    return (
+      <div className="qz-empty">
+        <div className="qz-empty-icon">
+          <IconCheck size={22} />
+        </div>
+        <h3>{t('app.moduleDisabledTitle')}</h3>
+        <p>{t('app.moduleDisabledBody')}</p>
+        <Link to="/home" className="qz-btn qz-btn-secondary">
+          {t('nav.home')}
+        </Link>
+      </div>
+    );
+  }
+  return <>{children}</>;
 }

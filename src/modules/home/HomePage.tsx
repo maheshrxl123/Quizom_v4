@@ -1,203 +1,190 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { IconArrowRight, IconBolt, IconClipboardCheck, IconRepeat } from '@tabler/icons-react';
+import {
+  IconArrowRight,
+  IconBook,
+  IconClipboardCheck,
+  IconRefresh,
+  IconTarget,
+} from '@tabler/icons-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/app/AuthContext';
 import { useI18n } from '@/i18n';
-import { daysUntil, formatScore } from '@/core/format';
-import { runHook } from '@/core/hooksApi';
-import { EmptyState, SkeletonList, StatusChip } from '@/components/ui';
+import { EmptyState, ErrorState, SkeletonList, StatusChip } from '@/components/ui';
+import { formatPercent, formatScore } from '@/core/format';
 
-interface HomeSummary {
-  examNameEn: string | null;
-  examNameHi: string | null;
-  publishedQuestionsCount: number;
-  publishedTestsCount: number;
-  todayQuestions: number;
-  mistakesDue: number;
-  lastTest: {
+interface AnalyticsSummary {
+  total_tests: number;
+  total_practice_answered: number;
+  avg_accuracy_percent: number;
+  today_questions: number;
+  mistakes_due: number;
+  recent_attempts: Array<{
     attempt_id: string;
-    test_title_en: string | null;
+    test_title_en: string;
     test_title_hi: string | null;
     score: number;
     max_score: number;
     accuracy_percent: number;
-  } | null;
+    passed: boolean;
+    created_at: string;
+  }>;
 }
 
 export function HomePage() {
-  const { profile, user, isModuleEnabled } = useAuth();
+  const { profile, isModuleEnabled } = useAuth();
   const { t, pick } = useI18n();
+  const [data, setData] = useState<AnalyticsSummary | null>(null);
+  const [targetExam, setTargetExam] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [summary, setSummary] = useState<HomeSummary>({
-    examNameEn: null,
-    examNameHi: null,
-    publishedQuestionsCount: 0,
-    publishedTestsCount: 0,
-    todayQuestions: 0,
-    mistakesDue: 0,
-    lastTest: null,
-  });
+  const [err, setErr] = useState<string | null>(null);
+
+  const load = async () => {
+    setLoading(true);
+    setErr(null);
+    try {
+      if (isModuleEnabled('analytics')) {
+        const { data: res, error } = await supabase.rpc('get_student_analytics');
+        if (error) throw error;
+        setData(res as unknown as AnalyticsSummary);
+      } else {
+        setData(null);
+      }
+      if (profile?.target_exam_id) {
+        const { data: ex } = await supabase
+          .from('exams')
+          .select('name_en, name_hi')
+          .eq('id', profile.target_exam_id)
+          .maybeSingle();
+        if (ex) setTargetExam(pick(ex.name_en, ex.name_hi));
+      } else {
+        setTargetExam(null);
+      }
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    if (!user) return;
-    let active = true;
-    (async () => {
-      try {
-        const examId = profile?.target_exam_id ?? null;
-
-        const [examRes, qCountRes, tCountRes, analyticsRes] = await Promise.all([
-          examId
-            ? supabase.from('exams').select('name_en, name_hi').eq('id', examId).maybeSingle()
-            : Promise.resolve({ data: null }),
-          examId
-            ? supabase.from('questions').select('id', { count: 'exact', head: true }).eq('status', 'PUBLISHED').eq('exam_id', examId)
-            : supabase.from('questions').select('id', { count: 'exact', head: true }).eq('status', 'PUBLISHED'),
-          examId
-            ? supabase.from('tests').select('id', { count: 'exact', head: true }).eq('status', 'PUBLISHED').eq('exam_id', examId)
-            : supabase.from('tests').select('id', { count: 'exact', head: true }).eq('status', 'PUBLISHED'),
-          isModuleEnabled('analytics') ? supabase.rpc('get_student_analytics') : Promise.resolve({ data: null }),
-        ]);
-
-        if (!active) return;
-        const analyticsData = (analyticsRes.data ?? {}) as {
-          today_questions?: number;
-          mistakes_due?: number;
-          recent_attempts?: HomeSummary['lastTest'][];
-        };
-
-        setSummary({
-          examNameEn: examRes.data?.name_en ?? null,
-          examNameHi: examRes.data?.name_hi ?? null,
-          publishedQuestionsCount: qCountRes.count ?? 0,
-          publishedTestsCount: tCountRes.count ?? 0,
-          todayQuestions: analyticsData.today_questions ?? 0,
-          mistakesDue: analyticsData.mistakes_due ?? 0,
-          lastTest: analyticsData.recent_attempts?.[0] ?? null,
-        });
-      } finally {
-        if (active) setLoading(false);
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [user, profile?.target_exam_id, isModuleEnabled]);
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile?.target_exam_id, pick]);
 
   const goal = profile?.daily_goal_questions ?? 20;
-  const pct = Math.min(100, Math.round((summary.todayQuestions / Math.max(1, goal)) * 100));
-  const leftDays = daysUntil(profile?.exam_date);
-  const hookNodes = user ? runHook('extendHome', { userId: user.id }) : [];
-
-  if (loading) {
-    return (
-      <div className="qz-container qz-stack">
-        <SkeletonList count={3} />
-      </div>
-    );
-  }
+  const doneToday = data?.today_questions ?? 0;
+  const pct = Math.min(100, Math.round((doneToday / Math.max(1, goal)) * 100));
+  const lastAttempt = data?.recent_attempts?.[0];
+  const hasActivity = Boolean(data && (data.total_tests > 0 || data.total_practice_answered > 0));
 
   return (
-    <div className="qz-container qz-stack">
-      <div className="qz-card qz-stack">
-        <div className="qz-row" style={{ justifyContent: 'space-between' }}>
-          <div>
-            <h1>
-              {t('home.greeting')} {profile?.full_name || profile?.handle || 'Student'}
-            </h1>
-            <p className="qz-muted" style={{ marginTop: 4 }}>
-              {summary.examNameEn ? pick(summary.examNameEn, summary.examNameHi) : t('home.noTargetExam')}
-              {leftDays !== null ? ` · ${leftDays} ${t('home.daysLeft')}` : ''}
-            </p>
-          </div>
-          <Link to="/onboarding" className="qz-btn qz-btn-secondary qz-btn-sm">
-            {t('profile.editGoal')}
-          </Link>
-        </div>
-
-        <div className="qz-stack" style={{ gap: 6 }}>
-          <div className="qz-row" style={{ justifyContent: 'space-between', fontSize: 'var(--text-sm)' }}>
-            <span>{t('home.dailyGoal')}</span>
-            <span className="tabular-nums" style={{ fontWeight: 600 }}>
-              {summary.todayQuestions} / {goal} {t('home.questionsSolved')}
-            </span>
-          </div>
-          <div className="qz-progress-track" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
-            <div className="qz-progress-fill" style={{ width: `${pct}%` }} />
-          </div>
+    <div className="qz-stack">
+      <div className="qz-page-header">
+        <div>
+          <h1 className="qz-page-title">
+            {t('home.greeting')}
+            {profile?.full_name ? `, ${profile.full_name.split(' ')[0]}` : ''}
+          </h1>
+          <p className="qz-page-subtitle">
+            {targetExam ? targetExam : t('app.tagline')}
+          </p>
         </div>
       </div>
 
-      {summary.publishedQuestionsCount === 0 && summary.publishedTestsCount === 0 ? (
-        <EmptyState
-          title={t('app.comingSoon')}
-          description="No published questions or mock tests are available for your selected exam yet."
-          action={
-            <Link to="/onboarding" className="qz-btn qz-btn-primary">
-              {t('app.pickAnotherExam')}
+      {/* Daily Goal & Primary Study CTA (PRD 9.1) */}
+      <div className="qz-card qz-stack">
+        <div className="qz-row-between">
+          <div className="qz-row">
+            <IconTarget size={20} color="var(--primary)" />
+            <span style={{ fontWeight: 600 }}>{t('home.todayGoal')}</span>
+          </div>
+          <span className="tabular-nums" style={{ fontWeight: 600, fontSize: 15 }}>
+            {doneToday} / {goal} {t('home.questionsDone')} ({pct}%)
+          </span>
+        </div>
+        <div
+          className="qz-progress"
+          role="progressbar"
+          aria-valuenow={pct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label={t('home.todayGoal')}
+        >
+          <div className="qz-progress-bar" style={{ width: `${pct}%` }} />
+        </div>
+        <div className="qz-row">
+          {isModuleEnabled('practice') && (
+            <Link to="/practice" className="qz-btn qz-btn-primary qz-btn-mobile-full">
+              <IconBook size={18} />
+              {t('home.startPractice')}
             </Link>
-          }
+          )}
+          {isModuleEnabled('cbt') && (
+            <Link to="/test" className="qz-btn qz-btn-secondary qz-btn-mobile-full">
+              <IconClipboardCheck size={18} />
+              {t('home.takeMock')}
+            </Link>
+          )}
+        </div>
+      </div>
+
+      {loading ? (
+        <SkeletonList rows={2} />
+      ) : err ? (
+        <ErrorState message={err} onRetry={() => void load()} />
+      ) : !hasActivity ? (
+        <EmptyState
+          title={t('home.noActivityTitle')}
+          body={t('home.noActivityBody')}
+          icon={<IconBook size={24} />}
         />
       ) : (
         <div className="qz-grid-2">
-          <div className="qz-card qz-stack">
-            <div className="qz-row" style={{ justifyContent: 'space-between' }}>
-              <h3>{t('nav.practice')}</h3>
-              <StatusChip label={`${summary.publishedQuestionsCount} Qs`} tone="primary" />
-            </div>
-            <p className="qz-muted">Topic, chapter, subject, or PYQ practice with instant learning mode.</p>
-            <Link to="/practice" className="qz-btn qz-btn-primary">
-              <IconBolt size={18} aria-hidden="true" />
-              {t('home.startPractice')}
-            </Link>
-          </div>
-
-          <div className="qz-card qz-stack">
-            <div className="qz-row" style={{ justifyContent: 'space-between' }}>
-              <h3>{t('cbt.mockTest')}</h3>
-              <StatusChip label={`${summary.publishedTestsCount} Tests`} tone="info" />
-            </div>
-            <p className="qz-muted">Timed CBT mock tests with server scoring and immutable result snapshots.</p>
-            <Link to="/test" className="qz-btn qz-btn-secondary">
-              <IconClipboardCheck size={18} aria-hidden="true" />
-              {t('home.browseTests')}
-            </Link>
-          </div>
-        </div>
-      )}
-
-      <div className="qz-grid-2">
-        {isModuleEnabled('mistakes') && (
-          <div className="qz-card qz-row" style={{ justifyContent: 'space-between' }}>
-            <div>
-              <strong>{t('home.mistakesDue')}</strong>
-              <div className="qz-muted tabular-nums">{summary.mistakesDue}</div>
-            </div>
-            <Link to="/mistakes" className="qz-btn qz-btn-secondary qz-btn-sm">
-              <IconRepeat size={16} aria-hidden="true" />
-              {t('home.reviseNow')}
-            </Link>
-          </div>
-        )}
-
-        {summary.lastTest && (
-          <div className="qz-card qz-row" style={{ justifyContent: 'space-between' }}>
-            <div>
-              <strong>{t('home.lastTest')}</strong>
-              <div className="qz-muted tabular-nums">
-                {pick(summary.lastTest.test_title_en, summary.lastTest.test_title_hi)} ·{' '}
-                {formatScore(summary.lastTest.score)}/{formatScore(summary.lastTest.max_score)} ·{' '}
-                {summary.lastTest.accuracy_percent}%
+          {isModuleEnabled('mistakes') && (
+            <div className="qz-card qz-stack-sm">
+              <div className="qz-row-between">
+                <span className="qz-kpi-label" style={{ marginBottom: 0 }}>
+                  {t('home.mistakesDue')}
+                </span>
+                <IconRefresh size={18} color="var(--warning)" />
+              </div>
+              <div className="qz-kpi-value">{data?.mistakes_due ?? 0}</div>
+              <div>
+                <Link to="/revise" className="qz-btn qz-btn-secondary qz-btn-sm">
+                  {t('home.reviewMistakes')} <IconArrowRight size={15} />
+                </Link>
               </div>
             </div>
-            <Link to={`/results/${summary.lastTest.attempt_id}`} className="qz-btn qz-btn-ghost qz-btn-sm">
-              <IconArrowRight size={16} aria-hidden="true" />
-            </Link>
-          </div>
-        )}
-      </div>
+          )}
 
-      {hookNodes}
+          {lastAttempt && (
+            <div className="qz-card qz-stack-sm">
+              <div className="qz-row-between">
+                <span className="qz-kpi-label" style={{ marginBottom: 0 }}>
+                  {t('home.lastTest')}
+                </span>
+                <StatusChip status={lastAttempt.passed ? 'PASSED' : 'REVIEW'} />
+              </div>
+              <div style={{ fontWeight: 600, fontSize: 15 }}>
+                {pick(lastAttempt.test_title_en, lastAttempt.test_title_hi)}
+              </div>
+              <div className="qz-meta-row tabular-nums">
+                <span>
+                  {formatScore(lastAttempt.score)} / {formatScore(lastAttempt.max_score)}
+                </span>
+                <span className="qz-meta-sep">·</span>
+                <span>{formatPercent(lastAttempt.accuracy_percent)}</span>
+              </div>
+              <div>
+                <Link to={`/results/${lastAttempt.attempt_id}`} className="qz-btn qz-btn-secondary qz-btn-sm">
+                  {t('cbt.resultTitle')} <IconArrowRight size={15} />
+                </Link>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

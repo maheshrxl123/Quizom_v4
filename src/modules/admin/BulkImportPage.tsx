@@ -1,119 +1,287 @@
-import { useState, useRef } from 'react';
-import { IconUpload, IconAlertTriangle, IconCheck } from '@tabler/icons-react';
+import React, { useEffect, useState } from 'react';
+import { IconDownload, IconUpload } from '@tabler/icons-react';
 import { supabase } from '@/lib/supabase';
 import { useI18n } from '@/i18n';
-import { EmptyState, StatusChip, useToast } from '@/components/ui';
-import { parseQuestionsCsv, type ParsedCsvQuestion } from '@/core/csvImport';
+import {
+  generateCsvTemplate,
+  generateErrorReportCsv,
+  parseQuestionsCsv,
+  type ParsedCsvQuestion,
+} from '@/core/csvImport';
+import { StatusChip, useToast } from '@/components/ui';
 
-export function BulkImportPage() {
-  const { t } = useI18n();
-  const { pushToast } = useToast();
-  const fileRef = useRef<HTMLInputElement>(null);
+interface SimpleTax {
+  id: string;
+  name_en: string;
+  name_hi: string;
+  exam_id?: string | null;
+  subject_id?: string | null;
+  chapter_id?: string | null;
+}
+
+function downloadTextFile(filename: string, content: string, mime = 'text/csv;charset=utf-8') {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export default function BulkImportPage() {
+  const { t, pick } = useI18n();
+  const { toast } = useToast();
   const [rows, setRows] = useState<ParsedCsvQuestion[]>([]);
   const [importing, setImporting] = useState(false);
-  const [results, setResults] = useState<{ success: number; failed: number } | null>(null);
+  const [doneCount, setDoneCount] = useState<number | null>(null);
 
-  const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Target taxonomy assignment
+  const [exams, setExams] = useState<SimpleTax[]>([]);
+  const [subjects, setSubjects] = useState<SimpleTax[]>([]);
+  const [chapters, setChapters] = useState<SimpleTax[]>([]);
+  const [topics, setTopics] = useState<SimpleTax[]>([]);
+  const [examId, setExamId] = useState('');
+  const [subjectId, setSubjectId] = useState('');
+  const [chapterId, setChapterId] = useState('');
+  const [topicId, setTopicId] = useState('');
+
+  useEffect(() => {
+    Promise.all([
+      supabase.from('exams').select('id, name_en, name_hi').eq('is_active', true).order('name_en'),
+      supabase.from('subjects').select('id, name_en, name_hi, exam_id').eq('is_active', true).order('sort_order'),
+      supabase.from('chapters').select('id, name_en, name_hi, subject_id').eq('is_active', true).order('sort_order'),
+      supabase.from('topics').select('id, name_en, name_hi, chapter_id').eq('is_active', true).order('sort_order'),
+    ]).then(([ex, sub, ch, tp]) => {
+      setExams(ex.data ?? []);
+      setSubjects(sub.data ?? []);
+      setChapters(ch.data ?? []);
+      setTopics(tp.data ?? []);
+    });
+  }, []);
+
+  const onFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const text = await file.text();
     const parsed = parseQuestionsCsv(text);
     setRows(parsed.rows);
-    setResults(null);
+    setDoneCount(null);
   };
+
+  const validRows = rows.filter((r) => r.errors.length === 0);
+  const errorRows = rows.filter((r) => r.errors.length > 0);
 
   const doImport = async () => {
     setImporting(true);
-    let success = 0;
-    let failed = 0;
-    for (const row of rows) {
-      if (row.errors.length > 0) { failed++; continue; }
-      try {
-        const isNumeric = row.question_type === 'numeric';
-        const { error: e } = await supabase.rpc('admin_upsert_question', {
-          p_question_id: undefined,
-          p_stem_en: row.stem_en,
-          p_stem_hi: row.stem_hi || undefined,
-          p_question_type: row.question_type,
-          p_difficulty: row.difficulty,
-          p_marks: row.marks,
-          p_negative_marks: row.negative_marks,
-          p_options_en: isNumeric ? [] : row.options_en,
-          p_options_hi: isNumeric ? [] : row.options_en.map((en, i) => row.options_hi[i] || en),
-          p_correct_indexes: row.correct_indexes,
-          p_numeric_answer: row.numeric_answer ?? undefined,
-          p_numeric_tolerance: row.numeric_tolerance,
-          p_explanation_en: row.explanation_en || undefined,
-          p_explanation_hi: row.explanation_hi || undefined,
-        });
-        if (e) throw e;
-        success++;
-      } catch {
-        failed++;
-      }
+    let ok = 0;
+    for (const r of validRows) {
+      const { error } = await supabase.rpc('admin_upsert_question', {
+        p_exam_id: examId || undefined,
+        p_subject_id: subjectId || undefined,
+        p_chapter_id: chapterId || undefined,
+        p_topic_id: topicId || undefined,
+        p_question_type: r.question_type,
+        p_difficulty: r.difficulty,
+        p_stem_en: r.stem_en,
+        p_stem_hi: r.stem_hi,
+        p_statements_en: r.statements_en,
+        p_statements_hi: r.statements_hi,
+        p_options_en: r.question_type === 'numeric' ? [] : r.options_en,
+        p_options_hi:
+          r.question_type === 'numeric'
+            ? []
+            : r.options_en.map((en, i) => r.options_hi[i] || en),
+        p_correct_indexes: r.correct_indexes,
+        p_numeric_answer: r.numeric_answer ?? undefined,
+        p_numeric_tolerance: r.numeric_tolerance,
+        p_marks: r.marks,
+        p_negative_marks: r.negative_marks,
+        p_explanation_en: r.explanation_en,
+        p_explanation_hi: r.explanation_hi,
+        p_is_pyq: r.is_pyq,
+        p_pyq_year: r.pyq_year ?? undefined,
+        p_pyq_source: r.pyq_source,
+        p_source_name: r.source_name,
+        p_source_licence: r.source_licence,
+      });
+      if (!error) ok++;
     }
-    setResults({ success, failed });
     setImporting(false);
-    pushToast(`Import done: ${success} ok, ${failed} errors`, success > 0 ? 'success' : 'error');
+    setDoneCount(ok);
+    toast(`Imported ${ok} of ${validRows.length} questions into Draft`, ok === validRows.length ? 'success' : 'info');
   };
 
-  const errorCount = rows.filter((r) => r.errors.length > 0).length;
+  const visibleSubjects = examId ? subjects.filter((s) => s.exam_id === examId) : subjects;
+  const visibleChapters = subjectId ? chapters.filter((c) => c.subject_id === subjectId) : chapters;
+  const visibleTopics = chapterId ? topics.filter((tp) => tp.chapter_id === chapterId) : topics;
 
   return (
-    <div className="qz-container qz-stack">
-      <h2>{t('admin.bulkImport')}</h2>
-      <p className="qz-muted">
-        Upload a CSV file with columns: stem_en, stem_hi, question_type, difficulty, option_a_en, option_b_en, option_c_en, option_d_en, option_a_hi … option_d_hi, correct_indexes (pipe-separated), numeric_answer, marks, negative_marks, explanation_en, explanation_hi, is_pyq, pyq_year, pyq_source, source_name, source_licence.
-      </p>
-
-      <div className="qz-card qz-stack" style={{ alignItems: 'center', padding: 32 }}>
-        <input ref={fileRef} type="file" accept=".csv" style={{ display: 'none' }} onChange={(e) => void handleFile(e)} />
-        <button className="qz-btn qz-btn-primary" onClick={() => fileRef.current?.click()}>
-          <IconUpload size={18} /> Choose CSV File
+    <div className="qz-stack">
+      <div className="qz-page-header">
+        <div>
+          <h1 className="qz-page-title">{t('admin.bulkImport')}</h1>
+          <p className="qz-page-subtitle">
+            Upload a validated CSV file. Imported rows enter Draft status for review before publishing.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="qz-btn qz-btn-secondary"
+          onClick={() => downloadTextFile('quizom-questions-template.csv', generateCsvTemplate())}
+        >
+          <IconDownload size={16} /> Download CSV Template
         </button>
       </div>
 
-      {rows.length > 0 && (
-        <>
-          <div className="qz-row" style={{ justifyContent: 'space-between' }}>
-            <span>{rows.length} rows parsed · {errorCount} errors</span>
-            <button className="qz-btn qz-btn-primary" disabled={importing || rows.length === 0} onClick={() => void doImport()}>
-              {importing ? 'Importing…' : `Import ${rows.length - errorCount} Questions`}
-            </button>
+      {/* Optional target taxonomy */}
+      <div className="qz-card qz-stack-sm">
+        <strong style={{ fontSize: 14 }}>Target Taxonomy (applied to imported rows)</strong>
+        <div className="qz-grid-4">
+          <div className="qz-field">
+            <label className="qz-label">Exam</label>
+            <select
+              className="qz-select"
+              value={examId}
+              onChange={(e) => {
+                setExamId(e.target.value);
+                setSubjectId('');
+                setChapterId('');
+                setTopicId('');
+              }}
+            >
+              <option value="">Unassigned</option>
+              {exams.map((ex) => (
+                <option key={ex.id} value={ex.id}>
+                  {pick(ex.name_en, ex.name_hi)}
+                </option>
+              ))}
+            </select>
           </div>
-
-          <div className="qz-table-wrap" style={{ maxHeight: 400, overflowY: 'auto' }}>
-            <table className="qz-table">
-              <thead><tr><th>#</th><th>Question</th><th>Type</th><th>Diff</th><th>Status</th></tr></thead>
-              <tbody>
-                {rows.map((row) => (
-                  <tr key={row.rowNumber} style={{ background: row.errors.length > 0 ? 'var(--danger-light)' : undefined }}>
-                    <td>{row.rowNumber}</td>
-                    <td style={{ maxWidth: 300, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.stem_en}</td>
-                    <td><StatusChip label={row.question_type} /></td>
-                    <td>{row.difficulty}</td>
-                    <td>{row.errors.length > 0 ? (
-                      <span className="qz-row" style={{ color: 'var(--danger)', gap: 4 }}><IconAlertTriangle size={14} /> {row.errors[0]}</span>
-                    ) : (
-                      <span className="qz-row" style={{ color: 'var(--success)', gap: 4 }}><IconCheck size={14} /> OK</span>
-                    )}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="qz-field">
+            <label className="qz-label">Subject</label>
+            <select
+              className="qz-select"
+              value={subjectId}
+              onChange={(e) => {
+                setSubjectId(e.target.value);
+                setChapterId('');
+                setTopicId('');
+              }}
+            >
+              <option value="">Unassigned</option>
+              {visibleSubjects.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {pick(s.name_en, s.name_hi)}
+                </option>
+              ))}
+            </select>
           </div>
-        </>
-      )}
-
-      {results && (
-        <div className="qz-card qz-row" style={{ gap: 16 }}>
-          <StatusChip label={`${results.success} imported`} tone="success" />
-          {results.failed > 0 && <StatusChip label={`${results.failed} failed`} tone="danger" />}
+          <div className="qz-field">
+            <label className="qz-label">Chapter</label>
+            <select
+              className="qz-select"
+              value={chapterId}
+              onChange={(e) => {
+                setChapterId(e.target.value);
+                setTopicId('');
+              }}
+            >
+              <option value="">Unassigned</option>
+              {visibleChapters.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {pick(c.name_en, c.name_hi)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="qz-field">
+            <label className="qz-label">Topic</label>
+            <select className="qz-select" value={topicId} onChange={(e) => setTopicId(e.target.value)}>
+              <option value="">Unassigned</option>
+              {visibleTopics.map((tp) => (
+                <option key={tp.id} value={tp.id}>
+                  {pick(tp.name_en, tp.name_hi)}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
-      )}
+      </div>
 
-      {rows.length === 0 && !results && (
-        <EmptyState title="No file selected" description="Choose a CSV file to preview and import questions." />
+      <div className="qz-card qz-stack-sm">
+        <input type="file" accept=".csv,text/csv" onChange={(e) => void onFile(e)} />
+        {rows.length > 0 && (
+          <div className="qz-row-between">
+            <div className="qz-meta-row tabular-nums">
+              <span>Total: {rows.length}</span>
+              <span className="qz-meta-sep">·</span>
+              <span style={{ color: 'var(--success-text)', fontWeight: 500 }}>Valid: {validRows.length}</span>
+              <span className="qz-meta-sep">·</span>
+              <span style={{ color: errorRows.length ? 'var(--danger-text)' : 'var(--text-muted)', fontWeight: 500 }}>
+                Errors: {errorRows.length}
+              </span>
+            </div>
+            <div className="qz-row">
+              {errorRows.length > 0 && (
+                <button
+                  type="button"
+                  className="qz-btn qz-btn-secondary qz-btn-sm"
+                  onClick={() => downloadTextFile('quizom-import-errors.csv', generateErrorReportCsv(rows))}
+                >
+                  <IconDownload size={15} /> Error Report
+                </button>
+              )}
+              <button
+                type="button"
+                className="qz-btn qz-btn-primary"
+                disabled={importing || validRows.length === 0}
+                onClick={() => void doImport()}
+              >
+                <IconUpload size={16} />
+                {importing ? t('app.loading') : `Import ${validRows.length} Valid Row(s)`}
+              </button>
+            </div>
+          </div>
+        )}
+        {doneCount !== null && (
+          <div className="qz-callout qz-callout--info">
+            Imported {doneCount} question(s) into Draft. Visit Question Bank to submit them for review.
+          </div>
+        )}
+      </div>
+
+      {rows.length > 0 && (
+        <div className="qz-table-wrap">
+          <table className="qz-table">
+            <thead>
+              <tr>
+                <th>Row</th>
+                <th>Stem</th>
+                <th>Type</th>
+                <th>PYQ</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.slice(0, 50).map((r) => (
+                <tr key={r.rowNumber}>
+                  <td className="tabular-nums">{r.rowNumber}</td>
+                  <td style={{ wordBreak: 'break-word' }}>{r.stem_en.slice(0, 80)}</td>
+                  <td>{r.question_type}</td>
+                  <td>{r.is_pyq ? r.pyq_year || 'Yes' : '—'}</td>
+                  <td>
+                    {r.errors.length === 0 ? (
+                      <StatusChip status="ACTIVE" />
+                    ) : (
+                      <span style={{ color: 'var(--danger-text)', fontSize: 12.5 }}>{r.errors.join('; ')}</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </div>
   );

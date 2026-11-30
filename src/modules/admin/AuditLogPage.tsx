@@ -1,84 +1,134 @@
-import { useEffect, useState, useCallback } from 'react';
-import { IconFilter } from '@tabler/icons-react';
+import { useCallback, useEffect, useState } from 'react';
+import { IconEye, IconRefresh } from '@tabler/icons-react';
 import { supabase } from '@/lib/supabase';
-import type { Json } from '@/types/database';
 import { useI18n } from '@/i18n';
-import { EmptyState, SkeletonList, ErrorState } from '@/components/ui';
+import { EmptyState, Modal, SkeletonList } from '@/components/ui';
+import { formatDateTime } from '@/core/format';
 
 interface AuditRow {
   id: string;
+  actor_role: string | null;
   action: string;
-  actor_id: string | null;
   target_type: string | null;
   target_id: string | null;
-  metadata: Json;
+  source: string;
+  metadata: Record<string, unknown>;
   created_at: string;
 }
 
-export function AuditLogPage() {
+export default function AuditLogPage() {
   const { t } = useI18n();
-  const [logs, setLogs] = useState<AuditRow[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [rows, setRows] = useState<AuditRow[]>([]);
   const [actionFilter, setActionFilter] = useState('');
-  const [page, setPage] = useState(0);
-  const PAGE_SIZE = 50;
+  const [loading, setLoading] = useState(true);
+  const [selectedRow, setSelectedRow] = useState<AuditRow | null>(null);
 
   const load = useCallback(async () => {
-    setLoading(true); setError('');
-    try {
-      let query = supabase.from('audit_logs').select('*').order('created_at', { ascending: false }).range(page * PAGE_SIZE, (page + 1) * PAGE_SIZE - 1);
-      if (actionFilter) query = query.eq('action', actionFilter);
-      const { data, error: e } = await query;
-      if (e) throw e;
-      setLogs(data ?? []);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Load failed');
-    } finally { setLoading(false); }
-  }, [actionFilter, page]);
+    setLoading(true);
+    let q = supabase.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(100);
+    if (actionFilter.trim()) {
+      q = q.ilike('action', `%${actionFilter.trim()}%`);
+    }
+    const { data } = await q;
+    setRows((data ?? []) as AuditRow[]);
+    setLoading(false);
+  }, [actionFilter]);
 
-  useEffect(() => { void load(); }, [load]);
-
-  if (loading) return <SkeletonList count={6} />;
-  if (error) return <ErrorState message={error} onRetry={load} />;
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void load();
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [load]);
 
   return (
-    <div className="qz-container qz-stack">
-      <h2>{t('admin.audit')}</h2>
-      <div className="qz-row" style={{ gap: 8, flexWrap: 'wrap' }}>
-        <div className="qz-row" style={{ flex: 1, minWidth: 200 }}>
-          <IconFilter size={16} />
-          <input className="qz-input" placeholder="Filter by action…" value={actionFilter} onChange={(e) => { setActionFilter(e.target.value); setPage(0); }} style={{ flex: 1 }} />
+    <div className="qz-stack">
+      <div className="qz-page-header">
+        <div>
+          <h1 className="qz-page-title">{t('admin.auditLog')}</h1>
+          <p className="qz-page-subtitle">Append-only audit trail for security, module, and content events</p>
         </div>
+        <button type="button" className="qz-btn qz-btn-secondary qz-btn-sm" onClick={() => void load()}>
+          <IconRefresh size={15} /> Refresh
+        </button>
       </div>
 
-      {logs.length === 0 ? (
-        <EmptyState title="No audit logs" description="Actions will appear here as they occur." />
+      <input
+        className="qz-input"
+        style={{ maxWidth: 320 }}
+        placeholder="Filter action (e.g. module, attempt, secret)..."
+        value={actionFilter}
+        onChange={(e) => setActionFilter(e.target.value)}
+      />
+
+      {loading ? (
+        <SkeletonList rows={4} />
+      ) : rows.length === 0 ? (
+        <EmptyState title="No audit logs found" body="Administrative and security events are logged here automatically." />
       ) : (
-        <>
-          <div className="qz-table-wrap">
-            <table className="qz-table">
-              <thead><tr><th>Time</th><th>Action</th><th>Actor</th><th>Target</th><th>Details</th></tr></thead>
-              <tbody>
-                {logs.map((log) => (
-                  <tr key={log.id}>
-                    <td className="qz-muted tabular-nums" style={{ whiteSpace: 'nowrap' }}>{new Date(log.created_at).toLocaleString()}</td>
-                    <td><code>{log.action}</code></td>
-                    <td className="qz-muted" style={{ fontSize: 'var(--text-xs)' }}>{log.actor_id?.substring(0, 8) ?? '—'}</td>
-                    <td className="qz-muted" style={{ fontSize: 'var(--text-xs)' }}>{log.target_type ? `${log.target_type}:${log.target_id?.substring(0, 8)}` : '—'}</td>
-                    <td style={{ maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 'var(--text-xs)' }}>{log.metadata ? JSON.stringify(log.metadata) : '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="qz-row" style={{ justifyContent: 'center', gap: 8 }}>
-            <button className="qz-btn qz-btn-secondary qz-btn-sm" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>← Previous</button>
-            <span className="qz-muted">Page {page + 1}</span>
-            <button className="qz-btn qz-btn-secondary qz-btn-sm" disabled={logs.length < PAGE_SIZE} onClick={() => setPage((p) => p + 1)}>Next →</button>
-          </div>
-        </>
+        <div className="qz-table-wrap">
+          <table className="qz-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Action</th>
+                <th>Actor Role</th>
+                <th>Target</th>
+                <th>Source</th>
+                <th style={{ width: 70 }}>Details</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id}>
+                  <td className="qz-muted tabular-nums" style={{ whiteSpace: 'nowrap' }}>
+                    {formatDateTime(r.created_at)}
+                  </td>
+                  <td>
+                    <code style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5 }}>{r.action}</code>
+                  </td>
+                  <td>{r.actor_role || 'system'}</td>
+                  <td className="qz-muted" style={{ maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {r.target_type}
+                    {r.target_id ? `:${r.target_id}` : ''}
+                  </td>
+                  <td>{r.source}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="qz-btn qz-btn-ghost qz-btn-icon"
+                      onClick={() => setSelectedRow(r)}
+                      aria-label="Inspect audit metadata"
+                    >
+                      <IconEye size={16} />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
+
+      <Modal open={Boolean(selectedRow)} title={selectedRow?.action ?? 'Audit Event'} onClose={() => setSelectedRow(null)}>
+        {selectedRow && (
+          <div className="qz-stack-sm">
+            <div className="qz-meta-row">
+              <span>Role: {selectedRow.actor_role || 'system'}</span>
+              <span className="qz-meta-sep">·</span>
+              <span>Source: {selectedRow.source}</span>
+              <span className="qz-meta-sep">·</span>
+              <span className="tabular-nums">{formatDateTime(selectedRow.created_at)}</span>
+            </div>
+            <pre
+              className="qz-surface-muted"
+              style={{ margin: 0, overflowX: 'auto', fontSize: 12.5, fontFamily: 'var(--font-mono)' }}
+            >
+              {JSON.stringify(selectedRow.metadata ?? {}, null, 2)}
+            </pre>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

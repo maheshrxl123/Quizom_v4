@@ -1,194 +1,393 @@
-import { useEffect, useState, useCallback } from 'react';
-import { IconPlus, IconRocket } from '@tabler/icons-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { IconArchive, IconCheck, IconPlus, IconTrash } from '@tabler/icons-react';
 import { supabase } from '@/lib/supabase';
 import { useI18n } from '@/i18n';
-import { EmptyState, SkeletonList, ErrorState, StatusChip, ConfirmDialog, useToast } from '@/components/ui';
+import { EmptyState, Modal, SkeletonList, StatusChip, useToast } from '@/components/ui';
 
 interface TestRow {
   id: string;
   title_en: string;
   title_hi: string | null;
+  test_type: string;
   status: string;
-  exam_id: string | null;
   duration_minutes: number;
+  total_questions: number;
+  total_marks: number;
   passing_percent: number;
-  created_at: string;
+  exam_id: string | null;
 }
 
-interface ExamOption { id: string; name_en: string; name_hi: string; }
-interface PublishedQ { id: string; version_id: string; stem_en: string; question_type: string; marks: number; negative_marks: number; }
+interface TestSectionRow {
+  id: string;
+  title_en: string;
+  title_hi: string | null;
+  sort_order: number;
+  marks_per_question: number;
+  negative_marks: number;
+  duration_minutes: number | null;
+}
 
-export function TestBuilderPage() {
+interface TestQuestionRow {
+  id: string;
+  question_id: string;
+  test_section_id: string;
+  sort_order: number;
+  marks: number;
+  negative_marks: number;
+  stem_en: string;
+}
+
+interface PublishedQ {
+  id: string;
+  version_id: string;
+  stem_en: string;
+  marks: number;
+  negative_marks: number;
+}
+
+export default function TestBuilderPage() {
   const { t, pick } = useI18n();
-  const { pushToast } = useToast();
+  const { toast } = useToast();
   const [tests, setTests] = useState<TestRow[]>([]);
+  const [exams, setExams] = useState<Array<{ id: string; name_en: string; name_hi: string }>>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [exams, setExams] = useState<ExamOption[]>([]);
 
-  // Create form
-  const [showCreate, setShowCreate] = useState(false);
-  const [form, setForm] = useState({ title: '', exam_id: '', duration_minutes: 60, passing_percent: 33 });
-  const [saving, setSaving] = useState(false);
+  // Create test modal
+  const [createOpen, setCreateOpen] = useState(false);
+  const [titleEn, setTitleEn] = useState('');
+  const [titleHi, setTitleHi] = useState('');
+  const [testType, setTestType] = useState<'mock' | 'sectional' | 'pyq' | 'custom'>('mock');
+  const [examId, setExamId] = useState('');
+  const [duration, setDuration] = useState(60);
+  const [passing, setPassing] = useState(35);
+  const [instructionsEn, setInstructionsEn] = useState('');
+  const [savingTest, setSavingTest] = useState(false);
 
-  // Publish
-  const [publishId, setPublishId] = useState<string | null>(null);
-  const [publishing, setPublishing] = useState(false);
-
-  // Question picker
-  const [pickForTestId, setPickForTestId] = useState<string | null>(null);
-  const [pubQuestions, setPubQuestions] = useState<PublishedQ[]>([]);
+  // Manage test sections & questions drawer/modal
+  const [activeTest, setActiveTest] = useState<TestRow | null>(null);
+  const [sections, setSections] = useState<TestSectionRow[]>([]);
+  const [testQuestions, setTestQuestions] = useState<TestQuestionRow[]>([]);
+  const [publishedQs, setPublishedQs] = useState<PublishedQ[]>([]);
+  const [selectedSectionId, setSelectedSectionId] = useState<string>('');
   const [selectedQIds, setSelectedQIds] = useState<string[]>([]);
-  const [addingQs, setAddingQs] = useState(false);
+  const [newSecTitle, setNewSecTitle] = useState('');
+  const [newSecMarks, setNewSecMarks] = useState(2);
+  const [newSecNeg, setNewSecNeg] = useState(0.5);
 
   const load = useCallback(async () => {
-    setLoading(true); setError('');
-    try {
-      const [{ data: ts, error: te }, { data: ex, error: ee }] = await Promise.all([
-        supabase.from('tests').select('id, title_en, title_hi, status, exam_id, duration_minutes, passing_percent, created_at').order('created_at', { ascending: false }),
-        supabase.from('exams').select('id, name_en, name_hi'),
-      ]);
-      if (te) throw te; if (ee) throw ee;
-      setTests(ts ?? []);
-      setExams(ex ?? []);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Load failed');
-    } finally { setLoading(false); }
-  }, []);
-
-  useEffect(() => { void load(); }, [load]);
-
-  const createTest = async () => {
-    setSaving(true);
-    try {
-      const { error: e } = await supabase.from('tests').insert({
-        title_en: form.title,
-        exam_id: form.exam_id || null,
-        duration_minutes: form.duration_minutes,
-        passing_percent: form.passing_percent,
-        status: 'DRAFT',
-      });
-      if (e) throw e;
-      pushToast('Test created', 'success');
-      setShowCreate(false);
-      void load();
-    } catch (err: unknown) {
-      pushToast(err instanceof Error ? err.message : 'Create failed', 'error');
-    } finally { setSaving(false); }
-  };
-
-  const publishTest = async () => {
-    if (!publishId) return;
-    setPublishing(true);
-    try {
-      const { error: e } = await supabase.rpc('admin_publish_test', { p_test_id: publishId, p_next_status: 'PUBLISHED' });
-      if (e) throw e;
-      pushToast('Test published!', 'success');
-      setPublishId(null);
-      void load();
-    } catch (err: unknown) {
-      pushToast(err instanceof Error ? err.message : 'Publish failed', 'error');
-    } finally { setPublishing(false); }
-  };
-
-  const openPicker = async (testId: string) => {
-    setPickForTestId(testId);
-    setSelectedQIds([]);
-    const { data } = await supabase
-      .from('questions')
-      .select('id, current_version, question_type, marks, negative_marks, question_versions(id, version, stem_en)')
-      .eq('status', 'PUBLISHED')
-      .limit(500);
-    const mapped: PublishedQ[] = (data ?? []).map((row) => {
-      const versions = (row.question_versions ?? []) as { id: string; version: number; stem_en: string }[];
-      const cur = versions.find((v) => v.version === row.current_version) ?? versions[0];
+    setLoading(true);
+    const [{ data: tRows }, { data: exRows }] = await Promise.all([
+      supabase.from('tests').select('*, test_questions(count)').order('created_at', { ascending: false }),
+      supabase.from('exams').select('id, name_en, name_hi').eq('is_active', true).order('name_en'),
+    ]);
+    const mappedTests: TestRow[] = (tRows ?? []).map((row) => {
+      const counts = (row as unknown as { test_questions?: Array<{ count?: number }> }).test_questions;
       return {
         id: row.id,
-        version_id: cur?.id ?? '',
-        stem_en: cur?.stem_en ?? '',
-        question_type: row.question_type,
-        marks: row.marks,
-        negative_marks: row.negative_marks,
+        title_en: row.title_en,
+        title_hi: row.title_hi,
+        test_type: row.test_type,
+        status: row.status,
+        duration_minutes: row.duration_minutes,
+        total_questions: counts?.[0]?.count ?? 0,
+        total_marks: Number(row.total_marks ?? 0),
+        passing_percent: Number(row.passing_percent ?? 0),
+        exam_id: row.exam_id,
       };
-    }).filter((q) => q.version_id !== '');
-    setPubQuestions(mapped);
-  };
+    });
+    setTests(mappedTests);
+    setExams(exRows ?? []);
+    setLoading(false);
+  }, []);
 
-  const addQuestionsToTest = async () => {
-    if (!pickForTestId || selectedQIds.length === 0) return;
-    setAddingQs(true);
-    try {
-      // Ensure at least one test_section exists for this test
-      const { data: existingSections } = await supabase
-        .from('test_sections')
-        .select('id')
-        .eq('test_id', pickForTestId)
-        .order('sort_order')
-        .limit(1);
+  useEffect(() => {
+    void load();
+  }, [load]);
 
-      let sectionId = existingSections?.[0]?.id;
-      if (!sectionId) {
-        const { data: createdSec, error: secErr } = await supabase
-          .from('test_sections')
-          .insert({ test_id: pickForTestId, title_en: 'General', sort_order: 0 })
-          .select('id')
-          .single();
-        if (secErr) throw secErr;
-        sectionId = createdSec.id;
+  const loadTestDetails = useCallback(async (test: TestRow) => {
+    setActiveTest(test);
+    setSelectedQIds([]);
+    const [{ data: secRows }, { data: tqRows }, { data: pubQs }] = await Promise.all([
+      supabase.from('test_sections').select('*').eq('test_id', test.id).order('sort_order'),
+      supabase.from('test_questions').select('*').eq('test_id', test.id).order('sort_order'),
+      supabase.from('questions').select('id, current_version').eq('status', 'PUBLISHED').limit(150),
+    ]);
+
+    const secs = (secRows ?? []) as TestSectionRow[];
+    setSections(secs);
+    setSelectedSectionId((prev) => (prev && secs.some((s) => s.id === prev) ? prev : secs[0]?.id ?? ''));
+
+    const allQIds = Array.from(new Set([...(tqRows ?? []).map((x) => x.question_id), ...(pubQs ?? []).map((x) => x.id)]));
+    const verByQ: Record<string, { id: string; stem_en: string; marks: number; negative_marks: number; version: number }> = {};
+
+    if (allQIds.length > 0) {
+      const { data: qvs } = await supabase
+        .from('question_versions')
+        .select('id, question_id, version, stem_en, marks, negative_marks')
+        .in('question_id', allQIds);
+
+      for (const v of qvs ?? []) {
+        const existing = verByQ[v.question_id];
+        if (!existing || v.version > existing.version) {
+          verByQ[v.question_id] = {
+            id: v.id,
+            stem_en: v.stem_en,
+            marks: Number(v.marks),
+            negative_marks: Number(v.negative_marks),
+            version: v.version,
+          };
+        }
       }
+    }
 
-      const rows = selectedQIds.map((qid, idx) => {
-        const q = pubQuestions.find((pq) => pq.id === qid)!;
-        return {
-          test_id: pickForTestId,
-          test_section_id: sectionId,
-          question_id: qid,
-          question_version_id: q.version_id,
-          marks: q.marks,
-          negative_marks: q.negative_marks,
-          sort_order: idx,
-        };
-      });
-      const { error: e } = await supabase.from('test_questions').insert(rows);
-      if (e) throw e;
-      pushToast(`${selectedQIds.length} questions added`, 'success');
-      setPickForTestId(null);
-    } catch (err: unknown) {
-      pushToast(err instanceof Error ? err.message : 'Add failed', 'error');
-    } finally { setAddingQs(false); }
+    setTestQuestions(
+      (tqRows ?? []).map((r) => ({
+        id: r.id,
+        question_id: r.question_id,
+        test_section_id: r.test_section_id,
+        sort_order: r.sort_order,
+        marks: Number(r.marks),
+        negative_marks: Number(r.negative_marks),
+        stem_en: verByQ[r.question_id]?.stem_en ?? 'Question',
+      })),
+    );
+
+    const existingSet = new Set((tqRows ?? []).map((r) => r.question_id));
+    setPublishedQs(
+      (pubQs ?? [])
+        .filter((q) => !existingSet.has(q.id) && verByQ[q.id])
+        .map((q) => ({
+          id: q.id,
+          version_id: verByQ[q.id].id,
+          stem_en: verByQ[q.id].stem_en,
+          marks: verByQ[q.id].marks,
+          negative_marks: verByQ[q.id].negative_marks,
+        })),
+    );
+  }, []);
+
+  const createTest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!titleEn.trim()) return;
+    setSavingTest(true);
+    const { data: created, error } = await supabase
+      .from('tests')
+      .insert({
+        title_en: titleEn.trim(),
+        title_hi: titleHi.trim() || titleEn.trim(),
+        test_type: testType,
+        exam_id: examId || null,
+        duration_minutes: duration,
+        passing_percent: passing,
+        instructions_en: instructionsEn.trim() || null,
+        status: 'DRAFT',
+      })
+      .select()
+      .single();
+
+    if (error || !created) {
+      setSavingTest(false);
+      toast(error?.message || 'Failed to create test', 'error');
+      return;
+    }
+
+    // Create default initial section
+    await supabase.from('test_sections').insert({
+      test_id: created.id,
+      title_en: 'General Section',
+      title_hi: 'सामान्य अनुभाग',
+      sort_order: 1,
+      marks_per_question: 2,
+      negative_marks: 0.5,
+    });
+
+    setSavingTest(false);
+    setTitleEn('');
+    setTitleHi('');
+    setInstructionsEn('');
+    setCreateOpen(false);
+    toast('Draft test created', 'success');
+    await load();
+    void loadTestDetails({
+      id: created.id,
+      title_en: created.title_en,
+      title_hi: created.title_hi,
+      test_type: created.test_type,
+      status: created.status,
+      duration_minutes: created.duration_minutes,
+      total_questions: 0,
+      total_marks: Number(created.total_marks ?? 0),
+      passing_percent: Number(created.passing_percent ?? 0),
+      exam_id: created.exam_id,
+    });
   };
 
-  if (loading) return <SkeletonList count={3} />;
-  if (error) return <ErrorState message={error} onRetry={load} />;
+  const addSection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTest || !newSecTitle.trim()) return;
+    const { error } = await supabase.from('test_sections').insert({
+      test_id: activeTest.id,
+      title_en: newSecTitle.trim(),
+      title_hi: newSecTitle.trim(),
+      sort_order: sections.length + 1,
+      marks_per_question: newSecMarks,
+      negative_marks: newSecNeg,
+    });
+    if (error) {
+      toast(error.message, 'error');
+      return;
+    }
+    setNewSecTitle('');
+    toast('Section added', 'success');
+    void loadTestDetails(activeTest);
+  };
+
+  const addQuestionsToSection = async () => {
+    if (!activeTest || !selectedSectionId || selectedQIds.length === 0) return;
+    const sec = sections.find((s) => s.id === selectedSectionId);
+    const maxSort = testQuestions.reduce((acc, q) => Math.max(acc, q.sort_order), 0);
+
+    const inserts = selectedQIds
+      .map((qid, idx) => {
+        const pq = publishedQs.find((x) => x.id === qid);
+        if (!pq) return null;
+        return {
+          test_id: activeTest.id,
+          test_section_id: selectedSectionId,
+          question_id: pq.id,
+          question_version_id: pq.version_id,
+          sort_order: maxSort + idx + 1,
+          marks: sec?.marks_per_question ?? pq.marks,
+          negative_marks: sec?.negative_marks ?? pq.negative_marks,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    const { error } = await supabase.from('test_questions').insert(inserts);
+    if (error) {
+      toast(error.message, 'error');
+      return;
+    }
+    toast(`Added ${inserts.length} question(s)`, 'success');
+    await loadTestDetails(activeTest);
+    void load();
+  };
+
+  const removeTestQuestion = async (rowId: string) => {
+    if (!activeTest) return;
+    const { error } = await supabase.from('test_questions').delete().eq('id', rowId);
+    if (error) {
+      toast(error.message, 'error');
+      return;
+    }
+    toast('Question removed from test', 'success');
+    await loadTestDetails(activeTest);
+    void load();
+  };
+
+  const publishTest = async (testId: string) => {
+    const { error } = await supabase.rpc('admin_publish_test', {
+      p_test_id: testId,
+      p_next_status: 'PUBLISHED',
+    });
+    if (error) {
+      toast(error.message, 'error');
+      return;
+    }
+    toast('Test published', 'success');
+    setActiveTest(null);
+    void load();
+  };
+
+  const archiveTest = async (testId: string) => {
+    const { error } = await supabase.rpc('admin_publish_test', {
+      p_test_id: testId,
+      p_next_status: 'ARCHIVED',
+    });
+    if (error) {
+      toast(error.message, 'error');
+      return;
+    }
+    toast('Test archived', 'info');
+    void load();
+  };
 
   return (
-    <div className="qz-container qz-stack">
-      <div className="qz-row" style={{ justifyContent: 'space-between' }}>
-        <h2>{t('admin.tests')} ({tests.length})</h2>
-        <button className="qz-btn qz-btn-primary qz-btn-sm" onClick={() => { setForm({ title: '', exam_id: exams[0]?.id ?? '', duration_minutes: 60, passing_percent: 33 }); setShowCreate(true); }}>
-          <IconPlus size={16} /> Create Test
+    <div className="qz-stack">
+      <div className="qz-page-header">
+        <div>
+          <h1 className="qz-page-title">{t('admin.tests')}</h1>
+          <p className="qz-page-subtitle">Assemble sections and published questions into CBT mock tests</p>
+        </div>
+        <button type="button" className="qz-btn qz-btn-primary" onClick={() => setCreateOpen(true)}>
+          <IconPlus size={16} /> New Mock Test
         </button>
       </div>
 
-      {tests.length === 0 ? (
-        <EmptyState title={t('admin.noTests')} description="Create a test to get started." />
+      {loading ? (
+        <SkeletonList rows={3} />
+      ) : tests.length === 0 ? (
+        <EmptyState
+          title="No tests created yet"
+          body="Create a draft mock test, organize sections, add published questions, and publish when ready."
+          action={
+            <button type="button" className="qz-btn qz-btn-primary" onClick={() => setCreateOpen(true)}>
+              <IconPlus size={16} /> New Mock Test
+            </button>
+          }
+        />
       ) : (
         <div className="qz-table-wrap">
           <table className="qz-table">
-            <thead><tr><th>Title</th><th>Exam</th><th>Duration</th><th>Status</th><th></th></tr></thead>
-            <tbody>
+            <thead>
+              <tr>
+                <th>Title</th>
+                <th>Type</th>
+                <th>Duration</th>
+                <th>Questions</th>
+                <th>Marks</th>
+                <th>Status</th>
+                <th style={{ width: 230 }}>Actions</th>
+              </tr>
+            </thead>
+            <tbody className="tabular-nums">
               {tests.map((test) => (
                 <tr key={test.id}>
-                  <td>{pick(test.title_en, test.title_hi)}</td>
-                  <td>{exams.find((e) => e.id === test.exam_id)?.name_en ?? '—'}</td>
-                  <td className="tabular-nums">{test.duration_minutes} min</td>
-                  <td><StatusChip label={test.status} tone={test.status === 'PUBLISHED' ? 'success' : 'default'} /></td>
+                  <td style={{ fontWeight: 500 }}>{pick(test.title_en, test.title_hi)}</td>
+                  <td style={{ textTransform: 'capitalize' }}>{test.test_type}</td>
+                  <td>{test.duration_minutes}m</td>
+                  <td>{test.total_questions}</td>
+                  <td>{test.total_marks}</td>
                   <td>
-                    <div className="qz-row" style={{ gap: 4 }}>
-                      <button className="qz-btn qz-btn-ghost qz-btn-sm" onClick={() => void openPicker(test.id)}><IconPlus size={14} /> Qs</button>
+                    <StatusChip status={test.status} />
+                  </td>
+                  <td>
+                    <div className="qz-row" style={{ gap: 6 }}>
                       {test.status === 'DRAFT' && (
-                        <button className="qz-btn qz-btn-primary qz-btn-sm" onClick={() => setPublishId(test.id)}>
-                          <IconRocket size={14} /> Publish
+                        <>
+                          <button
+                            type="button"
+                            className="qz-btn qz-btn-secondary qz-btn-sm"
+                            onClick={() => void loadTestDetails(test)}
+                          >
+                            Manage Qs
+                          </button>
+                          <button
+                            type="button"
+                            className="qz-btn qz-btn-primary qz-btn-sm"
+                            onClick={() => void publishTest(test.id)}
+                          >
+                            <IconCheck size={14} /> Publish
+                          </button>
+                        </>
+                      )}
+                      {test.status === 'PUBLISHED' && (
+                        <button
+                          type="button"
+                          className="qz-btn qz-btn-ghost qz-btn-sm"
+                          onClick={() => void archiveTest(test.id)}
+                        >
+                          <IconArchive size={14} /> Archive
                         </button>
                       )}
                     </div>
@@ -200,57 +399,215 @@ export function TestBuilderPage() {
         </div>
       )}
 
-      {/* Create Form */}
-      {showCreate && (
-        <div className="qz-modal-backdrop" onClick={() => setShowCreate(false)}>
-          <div className="qz-modal qz-stack" onClick={(e) => e.stopPropagation()}>
-            <h3>Create Test</h3>
-            <div className="qz-field"><label className="qz-label">Title *</label><input className="qz-input" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} /></div>
+      {/* Create Test Modal */}
+      <Modal open={createOpen} title="Create Draft Mock Test" onClose={() => setCreateOpen(false)}>
+        <form className="qz-stack-sm" onSubmit={createTest}>
+          <div className="qz-field">
+            <label className="qz-label">Title (English) *</label>
+            <input className="qz-input" required value={titleEn} onChange={(e) => setTitleEn(e.target.value)} />
+          </div>
+          <div className="qz-field">
+            <label className="qz-label">Title (Hindi)</label>
+            <input className="qz-input" value={titleHi} onChange={(e) => setTitleHi(e.target.value)} />
+          </div>
+          <div className="qz-grid-2">
             <div className="qz-field">
-              <label className="qz-label">Exam</label>
-              <select className="qz-input" value={form.exam_id} onChange={(e) => setForm({ ...form, exam_id: e.target.value })}>
-                <option value="">— None —</option>
-                {exams.map((ex) => <option key={ex.id} value={ex.id}>{pick(ex.name_en, ex.name_hi)}</option>)}
+              <label className="qz-label">Test Type</label>
+              <select
+                className="qz-select"
+                value={testType}
+                onChange={(e) => setTestType(e.target.value as typeof testType)}
+              >
+                <option value="mock">Full Mock</option>
+                <option value="sectional">Sectional</option>
+                <option value="pyq">PYQ Paper</option>
+                <option value="custom">Custom</option>
               </select>
             </div>
-            <div className="qz-row" style={{ gap: 12 }}>
-              <div className="qz-field" style={{ flex: 1 }}><label className="qz-label">Duration (min)</label><input className="qz-input" type="number" value={form.duration_minutes} onChange={(e) => setForm({ ...form, duration_minutes: Number(e.target.value) })} /></div>
-              <div className="qz-field" style={{ flex: 1 }}><label className="qz-label">Passing %</label><input className="qz-input" type="number" value={form.passing_percent} onChange={(e) => setForm({ ...form, passing_percent: Number(e.target.value) })} /></div>
+            <div className="qz-field">
+              <label className="qz-label">Exam (optional)</label>
+              <select className="qz-select" value={examId} onChange={(e) => setExamId(e.target.value)}>
+                <option value="">Any / General</option>
+                {exams.map((ex) => (
+                  <option key={ex.id} value={ex.id}>
+                    {pick(ex.name_en, ex.name_hi)}
+                  </option>
+                ))}
+              </select>
             </div>
-            <div className="qz-row" style={{ justifyContent: 'flex-end' }}>
-              <button className="qz-btn qz-btn-secondary" onClick={() => setShowCreate(false)}>{t('app.cancel')}</button>
-              <button className="qz-btn qz-btn-primary" disabled={saving || !form.title} onClick={() => void createTest()}>{saving ? 'Creating…' : 'Create'}</button>
+            <div className="qz-field">
+              <label className="qz-label">Duration (minutes)</label>
+              <input
+                type="number"
+                min={1}
+                className="qz-input tabular-nums"
+                value={duration}
+                onChange={(e) => setDuration(Number(e.target.value))}
+              />
+            </div>
+            <div className="qz-field">
+              <label className="qz-label">Passing %</label>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                className="qz-input tabular-nums"
+                value={passing}
+                onChange={(e) => setPassing(Number(e.target.value))}
+              />
             </div>
           </div>
-        </div>
-      )}
+          <div className="qz-field">
+            <label className="qz-label">Custom Instructions (optional)</label>
+            <textarea
+              className="qz-textarea"
+              value={instructionsEn}
+              onChange={(e) => setInstructionsEn(e.target.value)}
+            />
+          </div>
+          <div className="qz-row" style={{ justifyContent: 'flex-end', marginTop: 6 }}>
+            <button type="button" className="qz-btn qz-btn-secondary" onClick={() => setCreateOpen(false)}>
+              {t('app.cancel')}
+            </button>
+            <button type="submit" className="qz-btn qz-btn-primary" disabled={savingTest}>
+              {savingTest ? t('app.loading') : t('app.create')}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
-      {/* Question Picker */}
-      {pickForTestId && (
-        <div className="qz-modal-backdrop" onClick={() => setPickForTestId(null)}>
-          <div className="qz-modal qz-stack" style={{ maxHeight: '80vh', overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
-            <h3>Add Questions to Test</h3>
-            <p className="qz-muted">{pubQuestions.length} published questions available. Select the ones to include.</p>
-            <div className="qz-stack" style={{ gap: 6 }}>
-              {pubQuestions.map((q) => (
-                <label key={q.id} className="qz-row" style={{ gap: 8, padding: 8, background: selectedQIds.includes(q.id) ? 'var(--primary-50)' : 'transparent', borderRadius: 8 }}>
-                  <input type="checkbox" checked={selectedQIds.includes(q.id)} onChange={() => setSelectedQIds((prev) => prev.includes(q.id) ? prev.filter((id) => id !== q.id) : [...prev, q.id])} />
-                  <span style={{ flex: 1, fontSize: 'var(--text-sm)' }}>{q.stem_en.substring(0, 80)}{q.stem_en.length > 80 ? '…' : ''}</span>
-                  <StatusChip label={q.question_type} />
-                </label>
+      {/* Manage Sections & Questions Modal */}
+      <Modal
+        open={Boolean(activeTest)}
+        title={activeTest ? `Manage Test: ${pick(activeTest.title_en, activeTest.title_hi)}` : ''}
+        size="lg"
+        onClose={() => setActiveTest(null)}
+      >
+        <div className="qz-stack">
+          {/* Sections */}
+          <div className="qz-surface-muted qz-stack-sm">
+            <strong style={{ fontSize: 14 }}>Sections ({sections.length})</strong>
+            <div className="qz-row">
+              {sections.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={`qz-btn qz-btn-sm ${selectedSectionId === s.id ? 'qz-btn-primary' : 'qz-btn-secondary'}`}
+                  onClick={() => setSelectedSectionId(s.id)}
+                >
+                  {s.title_en} (+{s.marks_per_question}/-{s.negative_marks})
+                </button>
               ))}
             </div>
-            <div className="qz-row" style={{ justifyContent: 'flex-end' }}>
-              <button className="qz-btn qz-btn-secondary" onClick={() => setPickForTestId(null)}>{t('app.cancel')}</button>
-              <button className="qz-btn qz-btn-primary" disabled={addingQs || selectedQIds.length === 0} onClick={() => void addQuestionsToTest()}>
-                {addingQs ? 'Adding…' : `Add ${selectedQIds.length} Questions`}
+            <form className="qz-row" onSubmit={addSection}>
+              <input
+                className="qz-input"
+                style={{ flex: '1 1 160px' }}
+                placeholder="New section title"
+                value={newSecTitle}
+                onChange={(e) => setNewSecTitle(e.target.value)}
+              />
+              <input
+                type="number"
+                step="0.25"
+                className="qz-input tabular-nums"
+                style={{ width: 80 }}
+                value={newSecMarks}
+                onChange={(e) => setNewSecMarks(Number(e.target.value))}
+                title="Marks"
+              />
+              <input
+                type="number"
+                step="0.25"
+                className="qz-input tabular-nums"
+                style={{ width: 80 }}
+                value={newSecNeg}
+                onChange={(e) => setNewSecNeg(Number(e.target.value))}
+                title="Negative"
+              />
+              <button type="submit" className="qz-btn qz-btn-secondary qz-btn-sm">
+                <IconPlus size={14} /> Add Section
+              </button>
+            </form>
+          </div>
+
+          {/* Current Questions in Test */}
+          <div className="qz-stack-sm">
+            <strong style={{ fontSize: 14 }}>Questions in Test ({testQuestions.length})</strong>
+            {testQuestions.length === 0 ? (
+              <p className="qz-muted" style={{ margin: 0 }}>
+                No questions attached yet. Select published questions below.
+              </p>
+            ) : (
+              <div className="qz-stack-sm" style={{ maxHeight: 200, overflowY: 'auto' }}>
+                {testQuestions.map((tq, idx) => (
+                  <div key={tq.id} className="qz-card-tight qz-row-between">
+                    <span style={{ fontSize: 13.5, wordBreak: 'break-word' }}>
+                      <strong className="tabular-nums">#{idx + 1}</strong> {tq.stem_en.slice(0, 90)}
+                    </span>
+                    <button
+                      type="button"
+                      className="qz-btn qz-btn-ghost qz-btn-icon"
+                      onClick={() => void removeTestQuestion(tq.id)}
+                      aria-label="Remove question"
+                    >
+                      <IconTrash size={15} color="var(--danger)" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Picker for Available Published Questions */}
+          <div className="qz-stack-sm">
+            <div className="qz-row-between">
+              <strong style={{ fontSize: 14 }}>Add Published Questions ({publishedQs.length} available)</strong>
+              <button
+                type="button"
+                className="qz-btn qz-btn-primary qz-btn-sm"
+                disabled={selectedQIds.length === 0 || !selectedSectionId}
+                onClick={() => void addQuestionsToSection()}
+              >
+                Add Selected ({selectedQIds.length})
               </button>
             </div>
+            {publishedQs.length === 0 ? (
+              <p className="qz-muted" style={{ margin: 0 }}>
+                No additional published questions available. Approve questions in Review & Publish first.
+              </p>
+            ) : (
+              <div className="qz-stack-sm" style={{ maxHeight: 220, overflowY: 'auto' }}>
+                {publishedQs.map((q) => {
+                  const checked = selectedQIds.includes(q.id);
+                  return (
+                    <label
+                      key={q.id}
+                      className="qz-card-tight qz-row"
+                      style={{
+                        cursor: 'pointer',
+                        background: checked ? 'var(--primary-light)' : undefined,
+                        borderColor: checked ? 'var(--primary)' : undefined,
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) =>
+                          setSelectedQIds((prev) =>
+                            e.target.checked ? [...prev, q.id] : prev.filter((id) => id !== q.id),
+                          )
+                        }
+                      />
+                      <span style={{ fontSize: 13.5, wordBreak: 'break-word' }}>{q.stem_en.slice(0, 120)}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
-      )}
-
-      <ConfirmDialog open={!!publishId} title="Publish Test" body="Once published, students can attempt this test. Continue?" busy={publishing} onConfirm={() => void publishTest()} onCancel={() => setPublishId(null)} />
+      </Modal>
     </div>
   );
 }

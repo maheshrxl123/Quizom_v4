@@ -2,26 +2,51 @@ import 'jsr:@supabase/functions-js/edge-runtime.d.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 import { decryptSecret, encryptSecret, maskLast4 } from './crypto.ts';
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
+function resolveAllowedOrigin(req: Request): string {
+  const reqOrigin = req.headers.get('Origin') ?? '';
+  const publicAppUrl = (Deno.env.get('PUBLIC_APP_URL') ?? '').trim().replace(/\/$/, '');
+  const allowlist = new Set<string>([
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+  ]);
+  if (publicAppUrl) {
+    try {
+      allowlist.add(new URL(publicAppUrl).origin);
+    } catch {
+      // Ignore malformed PUBLIC_APP_URL
+    }
+  }
+  if (reqOrigin && allowlist.has(reqOrigin)) {
+    return reqOrigin;
+  }
+  return publicAppUrl ? new URL(publicAppUrl).origin : 'http://localhost:3000';
+}
 
-function json(data: unknown, status = 200): Response {
+function buildCorsHeaders(req: Request): Record<string, string> {
+  return {
+    'Access-Control-Allow-Origin': resolveAllowedOrigin(req),
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    Vary: 'Origin',
+  };
+}
+
+function json(req: Request, data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    headers: { ...buildCorsHeaders(req), 'Content-Type': 'application/json' },
   });
 }
 
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+    return new Response('ok', { headers: buildCorsHeaders(req) });
   }
 
   if (req.method !== 'POST') {
-    return json({ error: 'Method not allowed' }, 405);
+    return json(req, { error: 'Method not allowed' }, 405);
   }
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
@@ -29,14 +54,15 @@ Deno.serve(async (req: Request) => {
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
   const encryptionKey = Deno.env.get('APP_ENCRYPTION_KEY');
   const previousKey = Deno.env.get('APP_ENCRYPTION_KEY_PREVIOUS');
+  const publicAppUrl = (Deno.env.get('PUBLIC_APP_URL') ?? '').trim().replace(/\/$/, '');
 
   if (!supabaseUrl || !anonKey || !serviceKey) {
-    return json({ error: 'Server Supabase configuration missing' }, 500);
+    return json(req, { error: 'Server Supabase configuration missing' }, 500);
   }
 
   const authHeader = req.headers.get('Authorization');
   if (!authHeader?.startsWith('Bearer ')) {
-    return json({ error: 'Missing authorization token' }, 401);
+    return json(req, { error: 'Missing authorization token' }, 401);
   }
 
   const userClient = createClient(supabaseUrl, anonKey, {
@@ -46,7 +72,7 @@ Deno.serve(async (req: Request) => {
 
   const { data: userData, error: userErr } = await userClient.auth.getUser();
   if (userErr || !userData.user) {
-    return json({ error: 'Unauthorized' }, 401);
+    return json(req, { error: 'Unauthorized' }, 401);
   }
 
   const { data: profile, error: profErr } = await adminClient
@@ -56,31 +82,34 @@ Deno.serve(async (req: Request) => {
     .single();
 
   if (profErr || !profile || profile.role_key !== 'super_admin' || profile.status !== 'ACTIVE') {
-    return json({ error: 'Super Admin privileges required' }, 403);
+    return json(req, { error: 'Super Admin privileges required' }, 403);
   }
 
   let body: Record<string, unknown>;
   try {
     body = (await req.json()) as Record<string, unknown>;
   } catch {
-    return json({ error: 'Invalid JSON payload' }, 400);
+    return json(req, { error: 'Invalid JSON payload' }, 400);
   }
 
   const action = String(body.action ?? '');
 
   // Safe status query (never returns ciphertext or plaintext)
   if (action === 'status') {
-    const [{ data: settings, error: sErr }, { data: secrets, error: kErr }] = await Promise.all([
+    const [{ data: settings, error: sErr }, { data: secrets, error: kErr }, { data: keyVerRow }] = await Promise.all([
       adminClient.from('integration_settings').select('*').order('provider'),
       adminClient.from('integration_secrets').select('provider, key_name, last4, key_version, updated_at'),
+      adminClient.from('settings').select('value').eq('key', 'security.encryption_key_version').maybeSingle(),
     ]);
 
     if (sErr || kErr) {
-      return json({ error: 'Failed to load integration status' }, 500);
+      return json(req, { error: 'Failed to load integration status' }, 500);
     }
 
-    return json({
+    return json(req, {
       encryption_ready: Boolean(encryptionKey && encryptionKey.trim().length > 0),
+      key_version: Number((keyVerRow?.value as { current_version?: number } | null)?.current_version ?? 1),
+      public_app_url: publicAppUrl,
       integrations: settings ?? [],
       secrets_meta: secrets ?? [],
     });
@@ -101,27 +130,42 @@ Deno.serve(async (req: Request) => {
 
   if (action === 'set_secret') {
     if (!encryptionKey) {
-      return json({ error: 'APP_ENCRYPTION_KEY is not configured in Supabase secrets' }, 500);
+      return json(req, { error: 'APP_ENCRYPTION_KEY is not configured in Supabase secrets' }, 500);
     }
     if (!(await verifyReauth(body.reauth_password))) {
-      return json({ error: 'Re-authentication failed. Please verify your Super Admin password.' }, 403);
+      return json(req, { error: 'Re-authentication failed. Please verify your Super Admin password.' }, 403);
     }
 
-    const provider = String(body.provider ?? '');
-    const keyName = String(body.key_name ?? '');
-    const secretValue = String(body.secret_value ?? '').trim();
-    const mode = String(body.mode ?? 'configured');
+    const provider = String(body.provider ?? '').trim();
+    const mode = String(body.mode ?? 'configured').trim();
 
-    if (!provider || !keyName || !secretValue) {
-      return json({ error: 'provider, key_name, and secret_value are required' }, 400);
-    }
-
-    if (provider === 'payments' && keyName === 'key_id') {
-      if (mode === 'test' && !secretValue.startsWith('rzp_test_')) {
-        return json({ error: 'Test mode requires an rzp_test_ Key ID' }, 400);
+    const entries: Array<{ key_name: string; secret_value: string }> = [];
+    if (Array.isArray(body.secrets)) {
+      for (const item of body.secrets as Array<Record<string, unknown>>) {
+        const k = String(item.key_name ?? '').trim();
+        const v = String(item.secret_value ?? '').trim();
+        if (k && v) entries.push({ key_name: k, secret_value: v });
       }
-      if (mode === 'live' && !secretValue.startsWith('rzp_live_')) {
-        return json({ error: 'Live mode requires an rzp_live_ Key ID' }, 400);
+    } else {
+      const keyName = String(body.key_name ?? '').trim();
+      const secretValue = String(body.secret_value ?? '').trim();
+      if (keyName && secretValue) {
+        entries.push({ key_name: keyName, secret_value: secretValue });
+      }
+    }
+
+    if (!provider || entries.length === 0) {
+      return json(req, { error: 'provider and at least one secret key/value are required' }, 400);
+    }
+
+    for (const entry of entries) {
+      if (provider === 'payments' && entry.key_name === 'key_id') {
+        if (mode === 'test' && !entry.secret_value.startsWith('rzp_test_')) {
+          return json(req, { error: 'Test mode requires an rzp_test_ Key ID' }, 400);
+        }
+        if (mode === 'live' && !entry.secret_value.startsWith('rzp_live_')) {
+          return json(req, { error: 'Live mode requires an rzp_live_ Key ID' }, 400);
+        }
       }
     }
 
@@ -132,27 +176,43 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
     const keyVersion = Number((keyVerRow?.value as { current_version?: number } | null)?.current_version ?? 1);
 
-    const { ciphertext, nonce } = await encryptSecret(secretValue, encryptionKey);
-    const last4 = maskLast4(secretValue);
+    const savedMeta: Array<{ key_name: string; last4: string; key_version: number }> = [];
 
-    const { error: upErr } = await adminClient
-      .from('integration_secrets')
-      .upsert(
-        {
-          provider,
-          key_name: keyName,
-          ciphertext,
-          nonce,
-          key_version: keyVersion,
-          last4,
-          updated_by: profile.id,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'provider,key_name' },
-      );
+    for (const entry of entries) {
+      const { ciphertext, nonce } = await encryptSecret(entry.secret_value, encryptionKey);
+      const last4 = maskLast4(entry.secret_value);
 
-    if (upErr) {
-      return json({ error: 'Failed to store encrypted secret' }, 500);
+      const { error: upErr } = await adminClient
+        .from('integration_secrets')
+        .upsert(
+          {
+            provider,
+            key_name: entry.key_name,
+            ciphertext,
+            nonce,
+            key_version: keyVersion,
+            last4,
+            updated_by: profile.id,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'provider,key_name' },
+        );
+
+      if (upErr) {
+        return json(req, { error: `Failed to store encrypted secret "${entry.key_name}"` }, 500);
+      }
+
+      savedMeta.push({ key_name: entry.key_name, last4, key_version: keyVersion });
+
+      await adminClient.from('audit_logs').insert({
+        actor_id: profile.id,
+        actor_role: profile.role_key,
+        action: 'integration_secret.saved',
+        target_type: 'integration',
+        target_id: `${provider}:${entry.key_name}`,
+        source: 'web',
+        metadata: { last4, key_version: keyVersion, mode },
+      });
     }
 
     await adminClient
@@ -164,30 +224,33 @@ Deno.serve(async (req: Request) => {
       })
       .eq('provider', provider);
 
-    await adminClient.from('audit_logs').insert({
-      actor_id: profile.id,
-      actor_role: profile.role_key,
-      action: 'integration_secret.saved',
-      target_type: 'integration',
-      target_id: `${provider}:${keyName}`,
-      source: 'web',
-      metadata: { last4, key_version: keyVersion, mode },
+    return json(req, {
+      ok: true,
+      provider,
+      key_name: savedMeta[0]?.key_name,
+      last4: savedMeta[0]?.last4,
+      key_version: keyVersion,
+      saved: savedMeta,
     });
-
-    return json({ ok: true, provider, key_name: keyName, last4, key_version: keyVersion });
   }
 
   if (action === 'remove_secret') {
     if (!(await verifyReauth(body.reauth_password))) {
-      return json({ error: 'Re-authentication failed. Please verify your Super Admin password.' }, 403);
+      return json(req, { error: 'Re-authentication failed. Please verify your Super Admin password.' }, 403);
     }
-    const provider = String(body.provider ?? '');
-    const keyName = String(body.key_name ?? '');
-    if (!provider || !keyName) {
-      return json({ error: 'provider and key_name are required' }, 400);
+    const provider = String(body.provider ?? '').trim();
+    const keyName = String(body.key_name ?? '').trim();
+    const removeAll = Boolean(body.remove_all);
+
+    if (!provider || (!keyName && !removeAll)) {
+      return json(req, { error: 'provider and key_name (or remove_all) are required' }, 400);
     }
 
-    await adminClient.from('integration_secrets').delete().eq('provider', provider).eq('key_name', keyName);
+    if (removeAll) {
+      await adminClient.from('integration_secrets').delete().eq('provider', provider);
+    } else {
+      await adminClient.from('integration_secrets').delete().eq('provider', provider).eq('key_name', keyName);
+    }
 
     const { count } = await adminClient
       .from('integration_secrets')
@@ -197,7 +260,14 @@ Deno.serve(async (req: Request) => {
     if ((count ?? 0) === 0) {
       await adminClient
         .from('integration_settings')
-        .update({ mode: 'unconfigured', is_enabled: false, updated_by: profile.id, updated_at: new Date().toISOString() })
+        .update({
+          mode: 'unconfigured',
+          is_enabled: false,
+          last_test_status: null,
+          last_test_message: null,
+          updated_by: profile.id,
+          updated_at: new Date().toISOString(),
+        })
         .eq('provider', provider);
     }
 
@@ -206,26 +276,26 @@ Deno.serve(async (req: Request) => {
       actor_role: profile.role_key,
       action: 'integration_secret.removed',
       target_type: 'integration',
-      target_id: `${provider}:${keyName}`,
+      target_id: removeAll ? `${provider}:*` : `${provider}:${keyName}`,
       source: 'web',
-      metadata: {},
+      metadata: { remove_all: removeAll },
     });
 
-    return json({ ok: true });
+    return json(req, { ok: true });
   }
 
   if (action === 'test_connection') {
     if (!encryptionKey) {
-      return json({ error: 'APP_ENCRYPTION_KEY is not configured' }, 500);
+      return json(req, { error: 'APP_ENCRYPTION_KEY is not configured' }, 500);
     }
-    const provider = String(body.provider ?? '');
+    const provider = String(body.provider ?? '').trim();
     const { data: rows } = await adminClient
       .from('integration_secrets')
       .select('key_name, ciphertext, nonce, last4')
       .eq('provider', provider);
 
     if (!rows || rows.length === 0) {
-      return json({ ok: false, message: 'No credentials stored for this integration yet.' }, 400);
+      return json(req, { ok: false, message: 'No credentials stored for this integration yet.' }, 400);
     }
 
     try {
@@ -254,19 +324,37 @@ Deno.serve(async (req: Request) => {
         metadata: { status: 'ok', count: rows.length },
       });
 
-      return json({ ok: true, message: `Decrypted and verified ${rows.length} credential(s) in server memory.` });
+      return json(req, { ok: true, message: `Decrypted and verified ${rows.length} credential(s) in server memory.` });
     } catch {
-      return json({ ok: false, message: 'Decryption failed; verify APP_ENCRYPTION_KEY.' }, 500);
+      const nowIso = new Date().toISOString();
+      await adminClient
+        .from('integration_settings')
+        .update({
+          last_tested_at: nowIso,
+          last_test_status: 'error',
+          last_test_message: 'Decryption failed; verify APP_ENCRYPTION_KEY.',
+          updated_by: profile.id,
+        })
+        .eq('provider', provider);
+      return json(req, { ok: false, message: 'Decryption failed; verify APP_ENCRYPTION_KEY.' }, 500);
     }
   }
 
   if (action === 'rotate_keys') {
     if (!encryptionKey) {
-      return json({ error: 'APP_ENCRYPTION_KEY is not configured' }, 500);
+      return json(req, { error: 'APP_ENCRYPTION_KEY is not configured' }, 500);
     }
     if (!(await verifyReauth(body.reauth_password))) {
-      return json({ error: 'Re-authentication failed' }, 403);
+      return json(req, { error: 'Re-authentication failed. Please verify your Super Admin password.' }, 403);
     }
+
+    const { data: keyVerRow } = await adminClient
+      .from('settings')
+      .select('value')
+      .eq('key', 'security.encryption_key_version')
+      .maybeSingle();
+    const nextVersion = Number((keyVerRow?.value as { current_version?: number } | null)?.current_version ?? 1) + 1;
+
     const { data: secrets } = await adminClient.from('integration_secrets').select('*');
     let rotated = 0;
     for (const row of secrets ?? []) {
@@ -277,13 +365,27 @@ Deno.serve(async (req: Request) => {
         .update({
           ciphertext,
           nonce,
-          key_version: Number(row.key_version ?? 1) + 1,
+          key_version: nextVersion,
           updated_by: profile.id,
           updated_at: new Date().toISOString(),
         })
         .eq('id', row.id);
       rotated++;
     }
+
+    await adminClient
+      .from('settings')
+      .upsert(
+        {
+          key: 'security.encryption_key_version',
+          value: { current_version: nextVersion },
+          is_public: false,
+          updated_by: profile.id,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'key' },
+      );
+
     await adminClient.from('audit_logs').insert({
       actor_id: profile.id,
       actor_role: profile.role_key,
@@ -291,10 +393,10 @@ Deno.serve(async (req: Request) => {
       target_type: 'integration_secrets',
       target_id: 'all',
       source: 'web',
-      metadata: { rotated_count: rotated },
+      metadata: { rotated_count: rotated, key_version: nextVersion },
     });
-    return json({ ok: true, rotated });
+    return json(req, { ok: true, rotated, key_version: nextVersion });
   }
 
-  return json({ error: `Unsupported action: ${action}` }, 400);
+  return json(req, { error: `Unsupported action: ${action}` }, 400);
 });

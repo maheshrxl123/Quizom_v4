@@ -1,210 +1,336 @@
-import { useEffect, useState, useCallback } from 'react';
-import { IconPlus, IconTrash, IconEdit } from '@tabler/icons-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { IconPencil, IconPlus, IconTrash } from '@tabler/icons-react';
 import { supabase } from '@/lib/supabase';
-import { useAuth } from '@/app/AuthContext';
 import { useI18n } from '@/i18n';
-import { EmptyState, SkeletonList, ErrorState, ConfirmDialog, useToast } from '@/components/ui';
+import { ConfirmDialog, EmptyState, Modal, SkeletonList, useToast } from '@/components/ui';
 
-interface CategoryRow { id: string; key: string; name_en: string; name_hi: string; sort_order: number; }
-interface SubcategoryRow { id: string; key: string; name_en: string; name_hi: string; category_id: string; sort_order: number; }
+type Level = 'categories' | 'subcategories' | 'exams' | 'subjects' | 'chapters' | 'topics' | 'subtopics';
 
-export function TaxonomyPage() {
-  const { hasScope, isSuperAdmin } = useAuth();
+interface TaxRow {
+  id: string;
+  key: string;
+  name_en: string;
+  name_hi: string;
+  sort_order?: number;
+  is_active: boolean;
+  category_id?: string | null;
+  subcategory_id?: string | null;
+  exam_id?: string | null;
+  subject_id?: string | null;
+  chapter_id?: string | null;
+  topic_id?: string | null;
+}
+
+const LEVELS: Array<{ key: Level; label: string; parentLevel?: Level; parentCol?: string }> = [
+  { key: 'categories', label: 'Categories' },
+  { key: 'subcategories', label: 'Subcategories', parentLevel: 'categories', parentCol: 'category_id' },
+  { key: 'exams', label: 'Exams', parentLevel: 'subcategories', parentCol: 'subcategory_id' },
+  { key: 'subjects', label: 'Subjects', parentLevel: 'exams', parentCol: 'exam_id' },
+  { key: 'chapters', label: 'Chapters', parentLevel: 'subjects', parentCol: 'subject_id' },
+  { key: 'topics', label: 'Topics', parentLevel: 'chapters', parentCol: 'chapter_id' },
+  { key: 'subtopics', label: 'Subtopics', parentLevel: 'topics', parentCol: 'topic_id' },
+];
+
+export default function TaxonomyPage() {
   const { t, pick } = useI18n();
-  const { pushToast } = useToast();
-  const canEdit = isSuperAdmin || hasScope('content');
+  const { toast } = useToast();
 
-  const [categories, setCategories] = useState<CategoryRow[]>([]);
-  const [subcategories, setSubcategories] = useState<SubcategoryRow[]>([]);
+  const [level, setLevel] = useState<Level>('categories');
+  const [rows, setRows] = useState<TaxRow[]>([]);
+  const [parents, setParents] = useState<TaxRow[]>([]);
+  const [filterParentId, setFilterParentId] = useState<string>('');
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [selectedCat, setSelectedCat] = useState<string | null>(null);
 
-  // Form
-  const [showCatForm, setShowCatForm] = useState(false);
-  const [editCat, setEditCat] = useState<CategoryRow | null>(null);
-  const [catForm, setCatForm] = useState({ key: '', name_en: '', name_hi: '', sort_order: 0 });
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editId, setEditId] = useState<string | null>(null);
+  const [formKey, setFormKey] = useState('');
+  const [nameEn, setNameEn] = useState('');
+  const [nameHi, setNameHi] = useState('');
+  const [parentId, setParentId] = useState('');
+  const [sortOrder, setSortOrder] = useState(1);
+  const [saving, setSaving] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<TaxRow | null>(null);
 
-  const [showSubForm, setShowSubForm] = useState(false);
-  const [editSub, setEditSub] = useState<SubcategoryRow | null>(null);
-  const [subForm, setSubForm] = useState({ key: '', name_en: '', name_hi: '', sort_order: 0 });
-
-  const [deleteTarget, setDeleteTarget] = useState<{ type: 'category' | 'subcategory'; id: string } | null>(null);
-  const [deleting, setDeleting] = useState(false);
+  const meta = LEVELS.find((l) => l.key === level)!;
 
   const load = useCallback(async () => {
-    setLoading(true); setError('');
-    try {
-      const [{ data: cats, error: ce }, { data: subs, error: se }] = await Promise.all([
-        supabase.from('categories').select('*').order('sort_order'),
-        supabase.from('subcategories').select('*').order('sort_order'),
-      ]);
-      if (ce) throw ce; if (se) throw se;
-      setCategories(cats ?? []);
-      setSubcategories(subs ?? []);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Load failed');
-    } finally { setLoading(false); }
-  }, []);
+    setLoading(true);
+    const parentPromise = meta.parentLevel
+      ? supabase.from(meta.parentLevel).select('id, key, name_en, name_hi, is_active').order('name_en')
+      : Promise.resolve({ data: [] as TaxRow[] });
 
-  useEffect(() => { void load(); }, [load]);
+    const rowsPromise = supabase.from(level).select('*').order('name_en');
+    const [pRes, rRes] = await Promise.all([parentPromise, rowsPromise]);
+    setParents((pRes.data ?? []) as TaxRow[]);
+    setRows((rRes.data ?? []) as TaxRow[]);
+    setLoading(false);
+  }, [level, meta.parentLevel]);
 
-  const saveCat = async () => {
-    const payload = { key: catForm.key, name_en: catForm.name_en, name_hi: catForm.name_hi, sort_order: catForm.sort_order };
-    if (editCat) {
-      const { error: e } = await supabase.from('categories').update(payload).eq('id', editCat.id);
-      if (e) { pushToast(e.message, 'error'); return; }
-    } else {
-      const { error: e } = await supabase.from('categories').insert(payload);
-      if (e) { pushToast(e.message, 'error'); return; }
+  useEffect(() => {
+    setFilterParentId('');
+    void load();
+  }, [load]);
+
+  const openCreate = () => {
+    setEditId(null);
+    setFormKey('');
+    setNameEn('');
+    setNameHi('');
+    setParentId(filterParentId || parents[0]?.id || '');
+    setSortOrder(rows.length + 1);
+    setModalOpen(true);
+  };
+
+  const openEdit = (row: TaxRow) => {
+    setEditId(row.id);
+    setFormKey(row.key);
+    setNameEn(row.name_en);
+    setNameHi(row.name_hi);
+    setParentId(meta.parentCol ? String((row as unknown as Record<string, unknown>)[meta.parentCol] ?? '') : '');
+    setSortOrder(row.sort_order ?? 1);
+    setModalOpen(true);
+  };
+
+  const onSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!formKey.trim() || !nameEn.trim()) return;
+    setSaving(true);
+
+    const slug = formKey.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_');
+    const payload: Record<string, unknown> = {
+      key: slug,
+      name_en: nameEn.trim(),
+      name_hi: nameHi.trim() || nameEn.trim(),
+    };
+    if (level !== 'exams') {
+      payload.sort_order = sortOrder;
     }
-    setShowCatForm(false); setEditCat(null);
-    pushToast(t('app.saved'), 'success');
+    if (meta.parentCol) {
+      payload[meta.parentCol] = parentId || null;
+    }
+
+    const res = editId
+      ? await supabase.from(level).update(payload as never).eq('id', editId)
+      : await supabase.from(level).insert(payload as never);
+
+    setSaving(false);
+    if (res.error) {
+      toast(res.error.message, 'error');
+      return;
+    }
+    toast(t('app.saved'), 'success');
+    setModalOpen(false);
     void load();
   };
 
-  const saveSub = async () => {
-    if (!selectedCat) return;
-    const payload = { key: subForm.key, name_en: subForm.name_en, name_hi: subForm.name_hi, sort_order: subForm.sort_order, category_id: selectedCat };
-    if (editSub) {
-      const { error: e } = await supabase.from('subcategories').update(payload).eq('id', editSub.id);
-      if (e) { pushToast(e.message, 'error'); return; }
-    } else {
-      const { error: e } = await supabase.from('subcategories').insert(payload);
-      if (e) { pushToast(e.message, 'error'); return; }
-    }
-    setShowSubForm(false); setEditSub(null);
-    pushToast(t('app.saved'), 'success');
-    void load();
-  };
-
-  const handleDelete = async () => {
+  const onDelete = async () => {
     if (!deleteTarget) return;
-    setDeleting(true);
-    const table = deleteTarget.type === 'category' ? 'categories' : 'subcategories';
-    const { error: e } = await supabase.from(table).delete().eq('id', deleteTarget.id);
-    setDeleting(false); setDeleteTarget(null);
-    if (e) { pushToast(e.message, 'error'); return; }
-    pushToast(t('app.deleted'), 'success');
+    const { error } = await supabase.from(level).delete().eq('id', deleteTarget.id);
+    setDeleteTarget(null);
+    if (error) {
+      toast(error.message, 'error');
+      return;
+    }
+    toast(t('app.deleted'), 'success');
     void load();
   };
 
-  if (loading) return <SkeletonList count={4} />;
-  if (error) return <ErrorState message={error} onRetry={load} />;
+  const parentName = (id: string | null | undefined) => {
+    if (!id) return '—';
+    const p = parents.find((x) => x.id === id);
+    return p ? pick(p.name_en, p.name_hi) : '—';
+  };
 
-  const filteredSubs = selectedCat ? subcategories.filter((s) => s.category_id === selectedCat) : [];
+  const visibleRows =
+    filterParentId && meta.parentCol
+      ? rows.filter((r) => String((r as unknown as Record<string, unknown>)[meta.parentCol!] ?? '') === filterParentId)
+      : rows;
 
   return (
-    <div className="qz-container qz-stack">
-      <div className="qz-row" style={{ justifyContent: 'space-between' }}>
-        <h2>{t('admin.taxonomy')}</h2>
-        {canEdit && (
-          <button className="qz-btn qz-btn-primary qz-btn-sm" onClick={() => { setEditCat(null); setCatForm({ key: '', name_en: '', name_hi: '', sort_order: categories.length }); setShowCatForm(true); }}>
-            <IconPlus size={16} /> {t('admin.addCategory')}
-          </button>
-        )}
+    <div className="qz-stack">
+      <div className="qz-page-header">
+        <div>
+          <h1 className="qz-page-title">{t('admin.taxonomy')}</h1>
+          <p className="qz-page-subtitle">Manage full exam hierarchy from categories down to subtopics</p>
+        </div>
+        <button type="button" className="qz-btn qz-btn-primary" onClick={openCreate}>
+          <IconPlus size={16} /> Add {meta.label.slice(0, -1)}
+        </button>
       </div>
 
-      {/* Category Form Modal */}
-      {showCatForm && (
-        <div className="qz-modal-backdrop" onClick={() => setShowCatForm(false)}>
-          <div className="qz-modal qz-stack" onClick={(e) => e.stopPropagation()}>
-            <h3>{editCat ? 'Edit Category' : 'Add Category'}</h3>
-            <div className="qz-field"><label className="qz-label">Key</label><input className="qz-input" value={catForm.key} onChange={(e) => setCatForm({ ...catForm, key: e.target.value })} /></div>
-            <div className="qz-field"><label className="qz-label">Name (EN)</label><input className="qz-input" value={catForm.name_en} onChange={(e) => setCatForm({ ...catForm, name_en: e.target.value })} /></div>
-            <div className="qz-field"><label className="qz-label">Name (HI)</label><input className="qz-input" value={catForm.name_hi} onChange={(e) => setCatForm({ ...catForm, name_hi: e.target.value })} /></div>
-            <div className="qz-field"><label className="qz-label">Sort Order</label><input className="qz-input" type="number" value={catForm.sort_order} onChange={(e) => setCatForm({ ...catForm, sort_order: Number(e.target.value) })} /></div>
-            <div className="qz-row" style={{ justifyContent: 'flex-end' }}>
-              <button className="qz-btn qz-btn-secondary" onClick={() => setShowCatForm(false)}>{t('app.cancel')}</button>
-              <button className="qz-btn qz-btn-primary" onClick={() => void saveCat()}>{t('app.save')}</button>
-            </div>
-          </div>
+      <div className="qz-tabs" role="tablist" aria-label="Taxonomy level">
+        {LEVELS.map((l) => (
+          <button
+            key={l.key}
+            type="button"
+            role="tab"
+            aria-selected={level === l.key}
+            className={`qz-tab ${level === l.key ? 'active' : ''}`}
+            onClick={() => setLevel(l.key)}
+          >
+            {l.label}
+          </button>
+        ))}
+      </div>
+
+      {meta.parentLevel && parents.length > 0 && (
+        <div className="qz-row">
+          <label className="qz-label" htmlFor="tax-parent-filter">
+            Filter by parent:
+          </label>
+          <select
+            id="tax-parent-filter"
+            className="qz-select"
+            style={{ width: 'auto', minWidth: 200 }}
+            value={filterParentId}
+            onChange={(e) => setFilterParentId(e.target.value)}
+          >
+            <option value="">All ({rows.length})</option>
+            {parents.map((p) => (
+              <option key={p.id} value={p.id}>
+                {pick(p.name_en, p.name_hi)}
+              </option>
+            ))}
+          </select>
         </div>
       )}
 
-      {/* Categories list */}
-      {categories.length === 0 ? (
-        <EmptyState title={t('admin.noCategories')} description="Install an Exam Pack or add categories manually." />
+      {loading ? (
+        <SkeletonList rows={3} />
+      ) : visibleRows.length === 0 ? (
+        <EmptyState
+          title={`No ${meta.label.toLowerCase()} yet`}
+          body="Install an Exam Pack or create custom taxonomy entries here."
+          action={
+            <button type="button" className="qz-btn qz-btn-primary" onClick={openCreate}>
+              <IconPlus size={16} /> Add {meta.label.slice(0, -1)}
+            </button>
+          }
+        />
       ) : (
-        <div className="qz-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))' }}>
-          {categories.map((cat) => (
-            <div
-              key={cat.id}
-              className={`qz-card ${selectedCat === cat.id ? 'qz-card-selected' : ''}`}
-              style={{ cursor: 'pointer', borderColor: selectedCat === cat.id ? 'var(--primary)' : undefined }}
-              onClick={() => setSelectedCat(selectedCat === cat.id ? null : cat.id)}
-            >
-              <div className="qz-row" style={{ justifyContent: 'space-between' }}>
-                <strong>{pick(cat.name_en, cat.name_hi)}</strong>
-                {canEdit && (
-                  <div className="qz-row" style={{ gap: 4 }}>
-                    <button className="qz-btn qz-btn-ghost qz-btn-sm" onClick={(e) => { e.stopPropagation(); setEditCat(cat); setCatForm({ key: cat.key, name_en: cat.name_en, name_hi: cat.name_hi, sort_order: cat.sort_order }); setShowCatForm(true); }}><IconEdit size={14} /></button>
-                    <button className="qz-btn qz-btn-ghost qz-btn-sm" onClick={(e) => { e.stopPropagation(); setDeleteTarget({ type: 'category', id: cat.id }); }}><IconTrash size={14} /></button>
-                  </div>
-                )}
-              </div>
-              <span className="qz-muted">{cat.key}</span>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Subcategories */}
-      {selectedCat && (
-        <div className="qz-stack">
-          <div className="qz-row" style={{ justifyContent: 'space-between' }}>
-            <h3>Subcategories</h3>
-            {canEdit && (
-              <button className="qz-btn qz-btn-secondary qz-btn-sm" onClick={() => { setEditSub(null); setSubForm({ key: '', name_en: '', name_hi: '', sort_order: filteredSubs.length }); setShowSubForm(true); }}>
-                <IconPlus size={14} /> Add
-              </button>
-            )}
-          </div>
-          {filteredSubs.length === 0 ? (
-            <EmptyState title="No subcategories" />
-          ) : (
-            <div className="qz-stack" style={{ gap: 8 }}>
-              {filteredSubs.map((sub) => (
-                <div key={sub.id} className="qz-card qz-row" style={{ justifyContent: 'space-between' }}>
-                  <div><strong>{pick(sub.name_en, sub.name_hi)}</strong> <span className="qz-muted">({sub.key})</span></div>
-                  {canEdit && (
-                    <div className="qz-row" style={{ gap: 4 }}>
-                      <button className="qz-btn qz-btn-ghost qz-btn-sm" onClick={() => { setEditSub(sub); setSubForm({ key: sub.key, name_en: sub.name_en, name_hi: sub.name_hi, sort_order: sub.sort_order }); setShowSubForm(true); }}><IconEdit size={14} /></button>
-                      <button className="qz-btn qz-btn-ghost qz-btn-sm" onClick={() => setDeleteTarget({ type: 'subcategory', id: sub.id })}><IconTrash size={14} /></button>
-                    </div>
+        <div className="qz-table-wrap">
+          <table className="qz-table">
+            <thead>
+              <tr>
+                <th>Key</th>
+                <th>Name (EN)</th>
+                <th>Name (HI)</th>
+                {meta.parentCol && <th>Parent</th>}
+                <th style={{ width: 110 }}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleRows.map((row) => (
+                <tr key={row.id}>
+                  <td>
+                    <code style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5 }}>{row.key}</code>
+                  </td>
+                  <td style={{ fontWeight: 500 }}>{row.name_en}</td>
+                  <td>{row.name_hi}</td>
+                  {meta.parentCol && (
+                    <td className="qz-muted">
+                      {parentName((row as unknown as Record<string, string | null | undefined>)[meta.parentCol])}
+                    </td>
                   )}
-                </div>
+                  <td>
+                    <div className="qz-row" style={{ gap: 4 }}>
+                      <button
+                        type="button"
+                        className="qz-btn qz-btn-ghost qz-btn-icon"
+                        onClick={() => openEdit(row)}
+                        aria-label={`Edit ${row.name_en}`}
+                      >
+                        <IconPencil size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        className="qz-btn qz-btn-ghost qz-btn-icon"
+                        onClick={() => setDeleteTarget(row)}
+                        aria-label={`Delete ${row.name_en}`}
+                      >
+                        <IconTrash size={16} color="var(--danger)" />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
               ))}
-            </div>
-          )}
-
-          {/* Sub Form */}
-          {showSubForm && (
-            <div className="qz-modal-backdrop" onClick={() => setShowSubForm(false)}>
-              <div className="qz-modal qz-stack" onClick={(e) => e.stopPropagation()}>
-                <h3>{editSub ? 'Edit Subcategory' : 'Add Subcategory'}</h3>
-                <div className="qz-field"><label className="qz-label">Key</label><input className="qz-input" value={subForm.key} onChange={(e) => setSubForm({ ...subForm, key: e.target.value })} /></div>
-                <div className="qz-field"><label className="qz-label">Name (EN)</label><input className="qz-input" value={subForm.name_en} onChange={(e) => setSubForm({ ...subForm, name_en: e.target.value })} /></div>
-                <div className="qz-field"><label className="qz-label">Name (HI)</label><input className="qz-input" value={subForm.name_hi} onChange={(e) => setSubForm({ ...subForm, name_hi: e.target.value })} /></div>
-                <div className="qz-field"><label className="qz-label">Sort Order</label><input className="qz-input" type="number" value={subForm.sort_order} onChange={(e) => setSubForm({ ...subForm, sort_order: Number(e.target.value) })} /></div>
-                <div className="qz-row" style={{ justifyContent: 'flex-end' }}>
-                  <button className="qz-btn qz-btn-secondary" onClick={() => setShowSubForm(false)}>{t('app.cancel')}</button>
-                  <button className="qz-btn qz-btn-primary" onClick={() => void saveSub()}>{t('app.save')}</button>
-                </div>
-              </div>
-            </div>
-          )}
+            </tbody>
+          </table>
         </div>
       )}
+
+      <Modal
+        open={modalOpen}
+        title={editId ? `Edit ${meta.label.slice(0, -1)}` : `Add ${meta.label.slice(0, -1)}`}
+        onClose={() => setModalOpen(false)}
+      >
+        <form className="qz-stack-sm" onSubmit={onSave}>
+          {meta.parentCol && (
+            <div className="qz-field">
+              <label className="qz-label">Parent</label>
+              <select
+                className="qz-select"
+                required={level !== 'exams'}
+                value={parentId}
+                onChange={(e) => setParentId(e.target.value)}
+              >
+                <option value="">Select parent...</option>
+                {parents.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {pick(p.name_en, p.name_hi)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <div className="qz-field">
+            <label className="qz-label">Key (unique slug)</label>
+            <input
+              className="qz-input"
+              required
+              value={formKey}
+              onChange={(e) => setFormKey(e.target.value)}
+              placeholder="e.g. quant_percentages"
+            />
+          </div>
+          <div className="qz-field">
+            <label className="qz-label">Name (English)</label>
+            <input className="qz-input" required value={nameEn} onChange={(e) => setNameEn(e.target.value)} />
+          </div>
+          <div className="qz-field">
+            <label className="qz-label">Name (Hindi)</label>
+            <input className="qz-input" value={nameHi} onChange={(e) => setNameHi(e.target.value)} />
+          </div>
+          {level !== 'exams' && (
+            <div className="qz-field" style={{ maxWidth: 160 }}>
+              <label className="qz-label">Sort order</label>
+              <input
+                type="number"
+                className="qz-input tabular-nums"
+                value={sortOrder}
+                onChange={(e) => setSortOrder(Number(e.target.value))}
+              />
+            </div>
+          )}
+          <div className="qz-row" style={{ justifyContent: 'flex-end', marginTop: 8 }}>
+            <button type="button" className="qz-btn qz-btn-secondary" onClick={() => setModalOpen(false)}>
+              {t('app.cancel')}
+            </button>
+            <button type="submit" className="qz-btn qz-btn-primary" disabled={saving}>
+              {saving ? t('app.loading') : t('app.save')}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       <ConfirmDialog
-        open={!!deleteTarget}
-        title="Delete"
-        body={`Delete this ${deleteTarget?.type ?? ''}? This cannot be undone.`}
+        open={Boolean(deleteTarget)}
+        title={`Delete ${deleteTarget?.name_en}?`}
+        body="This will remove the taxonomy item and any nested child items referencing it."
         danger
-        busy={deleting}
-        onConfirm={() => void handleDelete()}
+        confirmLabel={t('app.delete')}
         onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void onDelete()}
       />
     </div>
   );

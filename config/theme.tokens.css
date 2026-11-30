@@ -1,53 +1,65 @@
+/* Quizom Premium Light Design Tokens (PRD Section 5) */
 :root {
-  /* Quizom Premium Light Colour Tokens (PRD 5.2) */
+  /* Brand & Accent */
   --primary: #2563EB;
   --primary-hover: #1D4ED8;
   --primary-light: #EFF6FF;
+  --primary-border: #BFDBFE;
+  --accent: #0EA5E9;
+  --accent-light: #F0F9FF;
+
+  /* Semantic */
   --success: #16A34A;
-  --success-light: #F0FDF4;
-  --warning: #F59E0B;
-  --warning-light: #FFFBEB;
-  --danger: #EF4444;
-  --danger-light: #FEF2F2;
-  --info: #0EA5E9;
-  --info-light: #F0F9FF;
-  --neutral-50: #F8FAFC;
-  --neutral-100: #F1F5F9;
+  --success-text: #15803D;
+  --success-bg: #DCFCE7;
+  --success-border: #BBF7D0;
+  --warning: #D97706;
+  --warning-text: #B45309;
+  --warning-bg: #FEF3C7;
+  --warning-border: #FDE68A;
+  --danger: #DC2626;
+  --danger-text: #B91C1C;
+  --danger-bg: #FEE2E2;
+  --danger-border: #FECACA;
+  --purple: #7C3AED;
+  --purple-bg: #F3E8FF;
+  --purple-border: #DDD6FE;
+
+  /* Neutrals */
+  --bg-page: #F8FAFC;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F1F5F9;
+  --bg-hover: #F8FAFC;
   --border: #E2E8F0;
-  --text: #0F172A;
-  --muted: #64748B;
-  --white: #FFFFFF;
+  --border-strong: #CBD5E1;
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --text-muted: #64748B;
 
-  /* CBT Question State Tokens */
-  --cbt-not-visited: #E2E8F0;
-  --cbt-visited-unanswered: #EF4444;
-  --cbt-answered: #16A34A;
-  --cbt-marked: #F59E0B;
+  /* Typography */
+  --font-sans: 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace;
 
-  /* Typography (PRD 5.3) */
-  --font-sans: 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --text-xs: 0.75rem;
-  --text-sm: 0.875rem;
-  --text-base: 1rem;
-  --text-lg: 1.125rem;
-  --text-xl: 1.25rem;
-  --text-2xl: 1.5rem;
-  --text-3xl: 2rem;
-
-  /* Layout & Shape (PRD 5.4) */
+  /* Radii */
   --radius-sm: 8px;
   --radius-md: 12px;
-  --radius-full: 9999px;
-  --touch-min: 48px;
-  --page-pad-mobile: 16px;
-  --page-pad-desktop: 24px;
-  --sidebar-width: 240px;
-  --content-max-width: 1280px;
-  --transition-fast: 150ms cubic-bezier(0.2, 0, 0, 1);
-}
+  --radius-lg: 16px;
+  --radius-pill: 9999px;
 
-@media (prefers-reduced-motion: reduce) {
-  :root {
-    --transition-fast: 0ms;
-  }
+  /* Shadows (sparingly; 1px borders carry primary hierarchy) */
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 10px 25px -5px rgba(15, 23, 42, 0.08), 0 4px 10px -4px rgba(15, 23, 42, 0.05);
+
+  /* Layout */
+  --max-width: 1280px;
+  --sidebar-width: 248px;
+  --rail-width: 72px;
+  --topbar-height: 58px;
+  --bottom-nav-height: 64px;
+  --touch-min: 44px;
+
+  /* Motion */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 150ms;
 }

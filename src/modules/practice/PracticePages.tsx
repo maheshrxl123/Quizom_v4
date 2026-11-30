@@ -1,393 +1,471 @@
-import { useEffect, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { IconBookmark, IconBookmarkFilled, IconCheck, IconPlayerPlay, IconX } from '@tabler/icons-react';
+import { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import {
+  IconArrowRight,
+  IconBook,
+  IconCheck,
+  IconPlayerPlay,
+  IconRefresh,
+  IconX,
+} from '@tabler/icons-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/app/AuthContext';
 import { useI18n } from '@/i18n';
-import { formatDateShort, formatScore } from '@/core/format';
 import {
   EmptyState,
   QuestionCard,
+  type QuestionView,
   SkeletonList,
   StatusChip,
   useToast,
-  type RenderQuestionData,
 } from '@/components/ui';
+import { formatDateTime, formatPercent, formatScore } from '@/core/format';
 
-type PracticeMode = 'topic' | 'chapter' | 'subject' | 'exam' | 'custom' | 'pyq' | 'mistake' | 'retest';
-
-interface PracticeSessionPayload {
-  session: { id: string; mode: string; feedback_mode: 'learning' | 'test'; total_questions: number };
-  questions: RenderQuestionData[];
+interface SimpleItem {
+  id: string;
+  name_en: string;
+  name_hi: string;
+  exam_id?: string | null;
+  subject_id?: string | null;
+  chapter_id?: string | null;
 }
 
 interface PracticeFeedback {
-  feedback_mode: 'learning' | 'test';
-  is_correct?: boolean;
-  correct_indexes?: number[];
-  numeric_answer?: number | null;
-  explanation_en?: string | null;
-  explanation_hi?: string | null;
-  solution_en?: string | null;
-  solution_hi?: string | null;
-}
-
-interface PracticeReviewItem {
-  question_id: string;
-  stem_en: string;
-  stem_hi?: string | null;
-  question_type: string;
-  selected_indexes: number[];
-  numeric_answer: number | null;
-  is_answered: boolean;
   is_correct: boolean;
   correct_indexes: number[];
   correct_numeric: number | null;
-  explanation_en?: string | null;
-  explanation_hi?: string | null;
-  solution_en?: string | null;
-  solution_hi?: string | null;
+  explanation_en: string | null;
+  explanation_hi: string | null;
+  solution_en: string | null;
+  solution_hi: string | null;
 }
 
+interface PracticeSummaryItem {
+  question_id: string;
+  stem_en: string;
+  stem_hi: string | null;
+  is_answered: boolean;
+  is_correct: boolean;
+  explanation_en: string | null;
+  explanation_hi: string | null;
+}
+
+interface HistoryRow {
+  id: string;
+  mode: string;
+  feedback_mode: string;
+  status: string;
+  total_questions: number;
+  correct_count: number;
+  score: number;
+  created_at: string;
+}
+
+type PracticeMode = 'topic' | 'chapter' | 'subject' | 'exam' | 'pyq' | 'mistake' | 'custom' | 'retest';
+
 export function PracticePage() {
-  const { profile, user } = useAuth();
+  const { profile } = useAuth();
   const { t, pick } = useI18n();
-  const { pushToast } = useToast();
+  const { toast } = useToast();
   const [searchParams] = useSearchParams();
-  const navigate = useNavigate();
 
-  const initialMode = (searchParams.get('mode') as PracticeMode) || 'exam';
-  const [mode, setMode] = useState<PracticeMode>(initialMode);
+  // Setup state (PR1)
+  const [mode, setMode] = useState<PracticeMode>((searchParams.get('mode') as PracticeMode) || 'topic');
   const [feedbackMode, setFeedbackMode] = useState<'learning' | 'test'>('learning');
-  const [difficulty, setDifficulty] = useState<string>('');
-  const [limit, setLimit] = useState<number>(20);
-
-  const [exams, setExams] = useState<Array<{ id: string; name_en: string; name_hi: string }>>([]);
-  const [subjects, setSubjects] = useState<Array<{ id: string; exam_id: string; name_en: string; name_hi: string }>>([]);
-  const [chapters, setChapters] = useState<Array<{ id: string; subject_id: string; name_en: string; name_hi: string }>>([]);
-  const [topics, setTopics] = useState<Array<{ id: string; chapter_id: string; name_en: string; name_hi: string }>>([]);
-
   const [examId, setExamId] = useState<string>(profile?.target_exam_id ?? '');
   const [subjectId, setSubjectId] = useState<string>('');
   const [chapterId, setChapterId] = useState<string>('');
-  const [topicId, setTopicId] = useState<string>(searchParams.get('topicId') ?? '');
+  const [topicId, setTopicId] = useState<string>(searchParams.get('topic') ?? '');
+  const [difficulty, setDifficulty] = useState<string>('');
+  const [limit, setLimit] = useState<number>(10);
 
-  const [history, setHistory] = useState<
-    Array<{ id: string; mode: string; feedback_mode: string; score: number; total_questions: number; correct_count: number; status: string; created_at: string }>
-  >([]);
-  const [loading, setLoading] = useState(true);
+  const [exams, setExams] = useState<SimpleItem[]>([]);
+  const [subjects, setSubjects] = useState<SimpleItem[]>([]);
+  const [chapters, setChapters] = useState<SimpleItem[]>([]);
+  const [topics, setTopics] = useState<SimpleItem[]>([]);
+  const [history, setHistory] = useState<HistoryRow[]>([]);
+  const [loadingSetup, setLoadingSetup] = useState(true);
   const [starting, setStarting] = useState(false);
 
-  // Active session state
-  const [activePayload, setActivePayload] = useState<PracticeSessionPayload | null>(null);
+  // Active session state (PR2)
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [questions, setQuestions] = useState<QuestionView[]>([]);
   const [currentIdx, setCurrentIdx] = useState(0);
   const [selectedMap, setSelectedMap] = useState<Record<string, number[]>>({});
   const [numericMap, setNumericMap] = useState<Record<string, string>>({});
   const [feedbackMap, setFeedbackMap] = useState<Record<string, PracticeFeedback>>({});
-  const [bookmarkedIds, setBookmarkedIds] = useState<Set<string>>(new Set());
-  const [reviewResult, setReviewResult] = useState<{
-    session: { score: number; total_questions: number; correct_count: number };
-    review: PracticeReviewItem[];
+  const [savedMap, setSavedMap] = useState<Record<string, boolean>>({});
+  const [bookmarkedSet, setBookmarkedSet] = useState<Set<string>>(new Set());
+  const [submittingAnswer, setSubmittingAnswer] = useState(false);
+
+  // Summary state (PR3)
+  const [summary, setSummary] = useState<{
+    score: number;
+    correct_count: number;
+    total_questions: number;
+    review: PracticeSummaryItem[];
   } | null>(null);
 
+  // Sync URL query params (e.g. /practice?mode=mistake or /practice?topic=...)
   useEffect(() => {
-    (async () => {
-      try {
-        const [{ data: ex }, { data: sub }, { data: ch }, { data: tp }, { data: hist }, { data: bks }] =
-          await Promise.all([
-            supabase.from('exams').select('id, name_en, name_hi').eq('is_active', true).order('name_en'),
-            supabase.from('subjects').select('id, exam_id, name_en, name_hi').eq('is_active', true).order('sort_order'),
-            supabase.from('chapters').select('id, subject_id, name_en, name_hi').eq('is_active', true).order('sort_order'),
-            supabase.from('topics').select('id, chapter_id, name_en, name_hi').eq('is_active', true).order('sort_order'),
-            user
-              ? supabase
-                .from('practice_sessions')
-                .select('id, mode, feedback_mode, score, total_questions, correct_count, status, created_at')
-                .eq('user_id', user.id)
-                .order('created_at', { ascending: false })
-                .limit(10)
-              : Promise.resolve({ data: [] }),
-            user
-              ? supabase.from('bookmarks').select('target_id').eq('user_id', user.id).eq('target_type', 'question')
-              : Promise.resolve({ data: [] }),
-          ]);
-        setExams(ex ?? []);
-        setSubjects(sub ?? []);
-        setChapters(ch ?? []);
-        setTopics(tp ?? []);
-        setHistory(hist ?? []);
-        setBookmarkedIds(new Set((bks ?? []).map((b) => b.target_id)));
-        if (!examId && ex && ex.length > 0) setExamId(ex[0].id);
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, [user, examId]);
+    const qMode = searchParams.get('mode') as PracticeMode | null;
+    const qTopic = searchParams.get('topic');
+    if (qMode) setMode(qMode);
+    if (qTopic) {
+      setMode('topic');
+      setTopicId(qTopic);
+    }
+  }, [searchParams]);
 
-  const filteredSubjects = subjects.filter((s) => !examId || s.exam_id === examId);
-  const filteredChapters = chapters.filter((c) => !subjectId || c.subject_id === subjectId);
-  const filteredTopics = topics.filter((tp) => !chapterId || tp.chapter_id === chapterId);
+  const loadHistory = useCallback(async () => {
+    const { data: hist } = await supabase
+      .from('practice_sessions')
+      .select('id, mode, feedback_mode, status, total_questions, correct_count, score, created_at')
+      .order('created_at', { ascending: false })
+      .limit(10);
+    setHistory((hist ?? []) as HistoryRow[]);
+  }, []);
 
-  async function startSession() {
+  // Load taxonomy & bookmarks once on mount (fixes examId override loop!)
+  useEffect(() => {
+    let active = true;
+    async function loadTax() {
+      setLoadingSetup(true);
+      const [{ data: ex }, { data: sub }, { data: ch }, { data: tp }, { data: hist }, { data: bm }] =
+        await Promise.all([
+          supabase.from('exams').select('id, name_en, name_hi').eq('is_active', true).order('name_en'),
+          supabase.from('subjects').select('id, name_en, name_hi, exam_id').eq('is_active', true).order('sort_order'),
+          supabase.from('chapters').select('id, name_en, name_hi, subject_id').eq('is_active', true).order('sort_order'),
+          supabase.from('topics').select('id, name_en, name_hi, chapter_id').eq('is_active', true).order('sort_order'),
+          supabase
+            .from('practice_sessions')
+            .select('id, mode, feedback_mode, status, total_questions, correct_count, score, created_at')
+            .order('created_at', { ascending: false })
+            .limit(10),
+          supabase.from('bookmarks').select('target_id').eq('target_type', 'question'),
+        ]);
+      if (!active) return;
+      setExams(ex ?? []);
+      setSubjects(sub ?? []);
+      setChapters(ch ?? []);
+      setTopics(tp ?? []);
+      setHistory((hist ?? []) as HistoryRow[]);
+      setBookmarkedSet(new Set((bm ?? []).map((b) => b.target_id)));
+      setLoadingSetup(false);
+    }
+    void loadTax();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const visibleSubjects = examId ? subjects.filter((s) => s.exam_id === examId) : subjects;
+  const visibleChapters = subjectId ? chapters.filter((c) => c.subject_id === subjectId) : chapters;
+  const visibleTopics = chapterId ? topics.filter((tp) => tp.chapter_id === chapterId) : topics;
+
+  const startSession = async (overrideMode?: PracticeMode) => {
+    const activeMode = overrideMode ?? mode;
     setStarting(true);
-    try {
-      const { data, error } = await supabase.rpc('start_practice_session', {
-        p_mode: mode,
-        p_feedback_mode: feedbackMode,
-        p_exam_id: examId || undefined,
-        p_subject_id: subjectId || undefined,
-        p_chapter_id: chapterId || undefined,
-        p_topic_id: topicId || undefined,
-        p_difficulty: difficulty || undefined,
-        p_limit: limit,
-      });
-      if (error) {
-        pushToast(error.message, 'error');
-        return;
-      }
-      const payload = data as unknown as PracticeSessionPayload;
-      if (!payload.questions || payload.questions.length === 0) {
-        pushToast(t('practice.noQuestions'), 'error');
-        return;
-      }
-      setActivePayload(payload);
-      setCurrentIdx(0);
-      setSelectedMap({});
-      setNumericMap({});
-      setFeedbackMap({});
-      setReviewResult(null);
-    } finally {
-      setStarting(false);
+    setSummary(null);
+    const { data, error } = await supabase.rpc('start_practice_session', {
+      p_mode: activeMode,
+      p_feedback_mode: feedbackMode,
+      p_exam_id: examId || undefined,
+      p_subject_id: subjectId || undefined,
+      p_chapter_id: chapterId || undefined,
+      p_topic_id: topicId || undefined,
+      p_difficulty: difficulty || undefined,
+      p_limit: limit,
+    });
+    setStarting(false);
+    if (error) {
+      toast(error.message, 'error');
+      return;
     }
-  }
+    const payload = data as unknown as { session: { id: string }; questions: QuestionView[] };
+    if (!payload.questions || payload.questions.length === 0) {
+      toast(t('practice.emptyTitle'), 'info');
+      return;
+    }
+    setSessionId(payload.session.id);
+    setQuestions(payload.questions);
+    setCurrentIdx(0);
+    setSelectedMap({});
+    setNumericMap({});
+    setFeedbackMap({});
+    setSavedMap({});
+  };
 
-  async function checkOrSaveCurrent() {
-    if (!activePayload) return;
-    const q = activePayload.questions[currentIdx];
-    const sel = selectedMap[q.question_id] ?? [];
-    const numRaw = numericMap[q.question_id];
-    const numVal = numRaw !== undefined && numRaw !== '' ? Number(numRaw) : null;
+  const currentQuestion = questions[currentIdx];
 
+  const handleSelectOption = (optionIndex: number) => {
+    if (!currentQuestion) return;
+    if (feedbackMode === 'learning' && feedbackMap[currentQuestion.question_id]) return;
+    const prev = selectedMap[currentQuestion.question_id] ?? [];
+    const next =
+      currentQuestion.question_type === 'multi_mcq'
+        ? prev.includes(optionIndex)
+          ? prev.filter((i) => i !== optionIndex)
+          : [...prev, optionIndex]
+        : [optionIndex];
+    setSelectedMap((m) => ({ ...m, [currentQuestion.question_id]: next }));
+  };
+
+  const submitCurrentAnswer = async () => {
+    if (!sessionId || !currentQuestion) return;
+    const qid = currentQuestion.question_id;
+    const sel = selectedMap[qid] ?? [];
+    const numStr = (numericMap[qid] ?? '').trim();
+
+    if (currentQuestion.question_type === 'numeric' ? numStr === '' : sel.length === 0) {
+      toast(t('practice.selectAnswerFirst'), 'info');
+      return;
+    }
+
+    const numVal = currentQuestion.question_type === 'numeric' ? Number(numStr) : undefined;
+    setSubmittingAnswer(true);
     const { data, error } = await supabase.rpc('submit_practice_answer', {
-      p_session_id: activePayload.session.id,
-      p_question_id: q.question_id,
+      p_session_id: sessionId,
+      p_question_id: qid,
       p_selected_indexes: sel,
-      p_numeric_answer: numVal ?? undefined,
+      p_numeric_answer: numVal,
     });
+    setSubmittingAnswer(false);
     if (error) {
-      pushToast(error.message, 'error');
+      toast(error.message, 'error');
       return;
     }
-    const fb = data as unknown as PracticeFeedback;
-    setFeedbackMap((prev) => ({ ...prev, [q.question_id]: fb }));
-    if (activePayload.session.feedback_mode === 'test' && currentIdx < activePayload.questions.length - 1) {
+
+    setSavedMap((m) => ({ ...m, [qid]: true }));
+
+    if (feedbackMode === 'learning') {
+      setFeedbackMap((m) => ({ ...m, [qid]: data as unknown as PracticeFeedback }));
+    } else if (currentIdx < questions.length - 1) {
       setCurrentIdx((i) => i + 1);
+    } else {
+      toast(t('cbt.saved'), 'success');
     }
-  }
+  };
 
-  async function finishSession() {
-    if (!activePayload) return;
+  const finishSession = async () => {
+    if (!sessionId) return;
     const { data, error } = await supabase.rpc('complete_practice_session', {
-      p_session_id: activePayload.session.id,
+      p_session_id: sessionId,
     });
     if (error) {
-      pushToast(error.message, 'error');
+      toast(error.message, 'error');
       return;
     }
-    setReviewResult(
-      data as unknown as {
-        session: { score: number; total_questions: number; correct_count: number };
-        review: PracticeReviewItem[];
-      },
-    );
-    setActivePayload(null);
-  }
+    const payload = data as unknown as {
+      session: { score: number; correct_count: number; total_questions: number };
+      review: PracticeSummaryItem[];
+    };
+    setSummary({
+      score: Number(payload.session.score ?? 0),
+      correct_count: payload.session.correct_count ?? 0,
+      total_questions: payload.session.total_questions ?? questions.length,
+      review: payload.review ?? [],
+    });
+    setSessionId(null);
+    void loadHistory();
+  };
 
-  async function handleToggleBookmark(questionId: string) {
+  const toggleBookmark = async (questionId: string) => {
     const { data, error } = await supabase.rpc('toggle_bookmark', {
       p_target_type: 'question',
       p_target_id: questionId,
     });
     if (error) {
-      pushToast(error.message, 'error');
+      toast(error.message, 'error');
       return;
     }
-    const res = data as { bookmarked: boolean };
-    setBookmarkedIds((prev) => {
+    const bookmarked = Boolean((data as { bookmarked?: boolean })?.bookmarked);
+    setBookmarkedSet((prev) => {
       const next = new Set(prev);
-      if (res.bookmarked) next.add(questionId);
+      if (bookmarked) next.add(questionId);
       else next.delete(questionId);
       return next;
     });
-  }
+  };
 
-  if (loading) {
+  // PR3: Summary View
+  if (summary) {
+    const acc = summary.total_questions > 0 ? (summary.correct_count / summary.total_questions) * 100 : 0;
+    const hasWrong = summary.review.some((r) => r.is_answered && !r.is_correct);
     return (
-      <div className="qz-container">
-        <SkeletonList count={3} />
-      </div>
-    );
-  }
-
-  // PR3 Summary view
-  if (reviewResult) {
-    return (
-      <div className="qz-container qz-stack" style={{ maxWidth: 820 }}>
-        <div className="qz-card qz-stack">
-          <div className="qz-row" style={{ justifyContent: 'space-between' }}>
-            <h1>{t('practice.summaryTitle')}</h1>
-            <button type="button" className="qz-btn qz-btn-secondary" onClick={() => setReviewResult(null)}>
-              {t('app.back')}
-            </button>
+      <div className="qz-stack">
+        <div className="qz-page-header">
+          <div>
+            <h1 className="qz-page-title">{t('practice.summaryTitle')}</h1>
           </div>
-          <div className="qz-grid-3">
-            <div className="qz-card" style={{ background: 'var(--neutral-50)' }}>
-              <div className="qz-muted">{t('cbt.score')}</div>
-              <strong className="tabular-nums" style={{ fontSize: 'var(--text-xl)' }}>
-                {formatScore(reviewResult.session.score)}
-              </strong>
-            </div>
-            <div className="qz-card" style={{ background: 'var(--neutral-50)' }}>
-              <div className="qz-muted">{t('cbt.answered')}</div>
-              <strong className="tabular-nums" style={{ fontSize: 'var(--text-xl)' }}>
-                {reviewResult.session.correct_count} / {reviewResult.session.total_questions}
-              </strong>
-            </div>
-            <div className="qz-card" style={{ background: 'var(--neutral-50)' }}>
-              <div className="qz-muted">{t('cbt.accuracy')}</div>
-              <strong className="tabular-nums" style={{ fontSize: 'var(--text-xl)' }}>
-                {reviewResult.session.total_questions > 0
-                  ? Math.round((reviewResult.session.correct_count / reviewResult.session.total_questions) * 100)
-                  : 0}
-                %
-              </strong>
-            </div>
+          <div className="qz-row">
+            {hasWrong && (
+              <button type="button" className="qz-btn qz-btn-primary" onClick={() => void startSession('retest')}>
+                <IconRefresh size={16} />
+                {t('practice.retestWrong')}
+              </button>
+            )}
+            <button
+              type="button"
+              className="qz-btn qz-btn-secondary"
+              onClick={() => {
+                setSummary(null);
+                setQuestions([]);
+              }}
+            >
+              {t('practice.backToPractice')}
+            </button>
           </div>
         </div>
 
-        {reviewResult.review.map((item, idx) => (
-          <div key={item.question_id} className="qz-card qz-stack">
-            <div className="qz-row" style={{ justifyContent: 'space-between' }}>
-              <strong>Q{idx + 1}</strong>
-              <StatusChip
-                label={item.is_correct ? 'Correct' : item.is_answered ? 'Wrong' : 'Skipped'}
-                tone={item.is_correct ? 'success' : item.is_answered ? 'danger' : 'default'}
-              />
-            </div>
-            <div>{pick(item.stem_en, item.stem_hi)}</div>
-            <div className="qz-muted">
-              Correct:{' '}
-              {item.question_type === 'numeric'
-                ? item.correct_numeric
-                : item.correct_indexes.map((i) => String.fromCharCode(65 + i)).join(', ')}
-            </div>
-            {(item.explanation_en || item.solution_en) && (
-              <div className="qz-card" style={{ background: 'var(--neutral-50)', padding: 12 }}>
-                {pick(item.explanation_en || item.solution_en, item.explanation_hi || item.solution_hi)}
-              </div>
-            )}
+        <div className="qz-kpi-band qz-kpi-band--3">
+          <div className="qz-kpi-cell">
+            <div className="qz-kpi-label">{t('practice.score')}</div>
+            <div className="qz-kpi-value">{formatScore(summary.score)}</div>
           </div>
-        ))}
+          <div className="qz-kpi-cell">
+            <div className="qz-kpi-label">{t('practice.correct')}</div>
+            <div className="qz-kpi-value" style={{ color: 'var(--success-text)' }}>
+              {summary.correct_count} / {summary.total_questions}
+            </div>
+          </div>
+          <div className="qz-kpi-cell">
+            <div className="qz-kpi-label">{t('practice.accuracy')}</div>
+            <div className="qz-kpi-value">{formatPercent(acc)}</div>
+          </div>
+        </div>
+
+        <div className="qz-stack-sm">
+          {summary.review.map((item, idx) => (
+            <div key={item.question_id} className="qz-card-tight qz-stack-sm">
+              <div className="qz-row-between">
+                <strong className="tabular-nums">Q{idx + 1}</strong>
+                <StatusChip status={!item.is_answered ? 'DRAFT' : item.is_correct ? 'PUBLISHED' : 'SUSPENDED'} />
+              </div>
+              <div style={{ fontWeight: 500, wordBreak: 'break-word' }}>{pick(item.stem_en, item.stem_hi)}</div>
+              {(item.explanation_en || item.explanation_hi) && (
+                <div className="qz-surface-muted" style={{ fontSize: 13.5, color: 'var(--text-secondary)' }}>
+                  {pick(item.explanation_en, item.explanation_hi)}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
       </div>
     );
   }
 
-  // PR2 Active Session view
-  if (activePayload) {
-    const q = activePayload.questions[currentIdx];
-    const fb = feedbackMap[q.question_id];
-    const isBookmarked = bookmarkedIds.has(q.question_id);
+  // PR2: Active Practice Session
+  if (sessionId && currentQuestion) {
+    const qid = currentQuestion.question_id;
+    const fb = feedbackMap[qid];
+    const progressPct = Math.round(((currentIdx + 1) / questions.length) * 100);
+    const answeredCount = Object.keys(savedMap).length;
 
     return (
-      <div className="qz-container qz-stack" style={{ maxWidth: 820 }}>
-        <div className="qz-row" style={{ justifyContent: 'space-between' }}>
-          <StatusChip
-            label={`${currentIdx + 1} / ${activePayload.questions.length}`}
-            tone="primary"
-          />
-          <div className="qz-row">
-            <button
-              type="button"
-              className="qz-btn qz-btn-secondary qz-btn-sm"
-              onClick={() => void handleToggleBookmark(q.question_id)}
-              aria-label="Bookmark question"
-            >
-              {isBookmarked ? <IconBookmarkFilled size={18} color="var(--primary)" /> : <IconBookmark size={18} />}
-            </button>
-            <button type="button" className="qz-btn qz-btn-primary qz-btn-sm" onClick={() => void finishSession()}>
-              {t('practice.finishSession')}
-            </button>
+      <div className="qz-container--narrow qz-stack">
+        <div className="qz-row-between">
+          <div>
+            <h1 className="qz-page-title" style={{ fontSize: 20 }}>
+              {t('practice.title')}
+            </h1>
+            <div className="qz-meta-row tabular-nums" style={{ marginTop: 2 }}>
+              <span>
+                Q {currentIdx + 1} / {questions.length}
+              </span>
+              <span className="qz-meta-sep">·</span>
+              <span>{answeredCount} saved</span>
+              <span className="qz-meta-sep">·</span>
+              <span>{feedbackMode === 'learning' ? 'Learning Mode' : 'Test Mode'}</span>
+            </div>
           </div>
+          <button type="button" className="qz-btn qz-btn-secondary qz-btn-sm" onClick={() => void finishSession()}>
+            {t('practice.finishSession')}
+          </button>
+        </div>
+
+        <div className="qz-progress">
+          <div className="qz-progress-bar" style={{ width: `${progressPct}%` }} />
         </div>
 
         <QuestionCard
-          question={q}
-          indexLabel={`Q ${currentIdx + 1}`}
-          selectedIndexes={selectedMap[q.question_id] ?? []}
-          numericValue={numericMap[q.question_id] ?? ''}
+          indexLabel={`Q${currentIdx + 1}`}
+          question={currentQuestion}
+          selectedIndexes={selectedMap[qid] ?? []}
+          numericAnswer={numericMap[qid] ?? ''}
+          onSelectIndex={handleSelectOption}
+          onChangeNumeric={(v) => setNumericMap((m) => ({ ...m, [qid]: v }))}
+          disabled={Boolean(fb)}
           correctIndexes={fb?.correct_indexes}
-          showFeedback={Boolean(fb && activePayload.session.feedback_mode === 'learning')}
-          disabled={Boolean(fb && activePayload.session.feedback_mode === 'learning')}
-          onToggleOption={(optIdx) => {
-            setSelectedMap((prev) => {
-              const cur = prev[q.question_id] ?? [];
-              if (q.question_type === 'multi_mcq') {
-                return {
-                  ...prev,
-                  [q.question_id]: cur.includes(optIdx) ? cur.filter((x) => x !== optIdx) : [...cur, optIdx],
-                };
-              }
-              return { ...prev, [q.question_id]: [optIdx] };
-            });
-          }}
-          onNumericChange={(val) => setNumericMap((prev) => ({ ...prev, [q.question_id]: val }))}
+          correctNumeric={fb?.correct_numeric}
+          bookmarked={bookmarkedSet.has(qid)}
+          onToggleBookmark={() => void toggleBookmark(qid)}
         />
 
-        {fb && activePayload.session.feedback_mode === 'learning' && (
-          <div
-            className="qz-card qz-stack"
-            style={{
-              borderColor: fb.is_correct ? '#BBF7D0' : '#FECACA',
-              background: fb.is_correct ? 'var(--success-light)' : 'var(--danger-light)',
-            }}
-          >
-            <div className="qz-row">
-              {fb.is_correct ? <IconCheck size={20} color="var(--success)" /> : <IconX size={20} color="var(--danger)" />}
-              <strong>{fb.is_correct ? 'Correct!' : 'Incorrect — added to Mistake Vault'}</strong>
+        {fb && (
+          <div className={`qz-callout ${fb.is_correct ? '' : 'qz-callout--danger'}`} style={fb.is_correct ? { background: 'var(--success-bg)', borderColor: 'var(--success-border)', color: 'var(--success-text)' } : undefined}>
+            <div className="qz-row" style={{ marginBottom: 6, fontWeight: 600 }}>
+              {fb.is_correct ? <IconCheck size={18} /> : <IconX size={18} />}
+              <span>{fb.is_correct ? t('practice.correct') : t('practice.incorrect')}</span>
             </div>
-            {(fb.explanation_en || fb.solution_en) && (
-              <div style={{ whiteSpace: 'pre-wrap' }}>
-                {pick(fb.explanation_en || fb.solution_en, fb.explanation_hi || fb.solution_hi)}
+            {(fb.explanation_en || fb.explanation_hi) && (
+              <div style={{ color: 'var(--text-primary)', marginBottom: fb.solution_en || fb.solution_hi ? 6 : 0 }}>
+                <strong>{t('practice.explanation')}:</strong> {pick(fb.explanation_en, fb.explanation_hi)}
+              </div>
+            )}
+            {(fb.solution_en || fb.solution_hi) && (
+              <div style={{ color: 'var(--text-secondary)', fontSize: 13.5 }}>
+                {pick(fb.solution_en, fb.solution_hi)}
               </div>
             )}
           </div>
         )}
 
-        <div className="qz-row" style={{ justifyContent: 'space-between' }}>
+        <div className="qz-row-between">
           <button
             type="button"
             className="qz-btn qz-btn-secondary"
             disabled={currentIdx === 0}
             onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
           >
-            {t('cbt.previous')}
+            Previous
           </button>
 
           <div className="qz-row">
-            {(!fb || activePayload.session.feedback_mode === 'test') && (
-              <button type="button" className="qz-btn qz-btn-primary" onClick={() => void checkOrSaveCurrent()}>
-                {activePayload.session.feedback_mode === 'learning' ? t('practice.checkAnswer') : t('cbt.saveNext')}
+            {feedbackMode === 'learning' && !fb && (
+              <button
+                type="button"
+                className="qz-btn qz-btn-primary"
+                disabled={submittingAnswer}
+                onClick={() => void submitCurrentAnswer()}
+              >
+                {submittingAnswer ? t('app.loading') : t('practice.checkAnswer')}
               </button>
             )}
-            {currentIdx < activePayload.questions.length - 1 ? (
+            {feedbackMode === 'test' && (
+              <button
+                type="button"
+                className="qz-btn qz-btn-primary"
+                disabled={submittingAnswer}
+                onClick={() => void submitCurrentAnswer()}
+              >
+                {submittingAnswer
+                  ? t('app.loading')
+                  : currentIdx < questions.length - 1
+                    ? t('cbt.saveNext')
+                    : t('app.save')}
+              </button>
+            )}
+            {(fb || feedbackMode === 'test') && currentIdx < questions.length - 1 && (
               <button
                 type="button"
                 className="qz-btn qz-btn-secondary"
-                onClick={() => setCurrentIdx((i) => Math.min(activePayload.questions.length - 1, i + 1))}
+                onClick={() => setCurrentIdx((i) => i + 1)}
               >
-                {t('practice.nextQuestion')}
+                {t('practice.nextQuestion')} <IconArrowRight size={16} />
               </button>
-            ) : (
+            )}
+            {currentIdx === questions.length - 1 && (fb || savedMap[qid]) && (
               <button type="button" className="qz-btn qz-btn-primary" onClick={() => void finishSession()}>
                 {t('practice.finishSession')}
               </button>
@@ -398,51 +476,49 @@ export function PracticePage() {
     );
   }
 
-  // PR1 Setup view
-  const modes: PracticeMode[] = ['topic', 'chapter', 'subject', 'exam', 'pyq', 'mistake', 'retest', 'custom'];
+  // PR1: Practice Hub & Setup
+  const modeButtons: Array<{ key: PracticeMode; label: string }> = [
+    { key: 'topic', label: t('practice.modeTopic') },
+    { key: 'chapter', label: t('practice.modeChapter') },
+    { key: 'subject', label: t('practice.modeSubject') },
+    { key: 'exam', label: t('practice.modeExam') },
+    { key: 'pyq', label: t('practice.modePyq') },
+    { key: 'mistake', label: t('practice.modeMistake') },
+    { key: 'custom', label: t('practice.modeCustom') },
+  ];
 
   return (
-    <div className="qz-container qz-stack" style={{ maxWidth: 880 }}>
-      <div className="qz-row" style={{ justifyContent: 'space-between' }}>
-        <h1>{t('practice.title')}</h1>
-        <Link to="/test" className="qz-btn qz-btn-secondary qz-btn-sm">
-          {t('cbt.title')}
-        </Link>
+    <div className="qz-stack">
+      <div className="qz-page-header">
+        <div>
+          <h1 className="qz-page-title">{t('practice.title')}</h1>
+          <p className="qz-page-subtitle">Topic, chapter, subject, exam, PYQ, and mistake drills</p>
+        </div>
       </div>
 
-      {exams.length === 0 ? (
-        <EmptyState
-          title={t('app.comingSoon')}
-          description="No exams or published questions are available yet."
-          action={
-            <button type="button" className="qz-btn qz-btn-secondary" onClick={() => navigate('/home')}>
-              {t('app.back')}
-            </button>
-          }
-        />
+      {loadingSetup ? (
+        <SkeletonList rows={3} />
       ) : (
         <div className="qz-card qz-stack">
-          <div className="qz-field">
-            <span className="qz-label">{t('practice.mode')}</span>
-            <div className="qz-row">
-              {modes.map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  className={`qz-btn qz-btn-sm ${mode === m ? 'qz-btn-primary' : 'qz-btn-secondary'}`}
-                  onClick={() => setMode(m)}
-                >
-                  {t(`practice.modes.${m}`)}
-                </button>
-              ))}
-            </div>
+          <div className="qz-tabs" role="tablist" aria-label="Practice mode">
+            {modeButtons.map((m) => (
+              <button
+                key={m.key}
+                type="button"
+                role="tab"
+                aria-selected={mode === m.key}
+                className={`qz-tab ${mode === m.key ? 'active' : ''}`}
+                onClick={() => setMode(m.key)}
+              >
+                {m.label}
+              </button>
+            ))}
           </div>
 
-          <div className="qz-grid-2">
+          <div className="qz-grid-3">
             <div className="qz-field">
-              <label className="qz-label" htmlFor="pr-exam">{t('onboarding.exam')}</label>
+              <label className="qz-label">{t('practice.modeExam')}</label>
               <select
-                id="pr-exam"
                 className="qz-select"
                 value={examId}
                 onChange={(e) => {
@@ -454,71 +530,73 @@ export function PracticePage() {
               >
                 <option value="">{t('practice.all')}</option>
                 {exams.map((ex) => (
-                  <option key={ex.id} value={ex.id}>{pick(ex.name_en, ex.name_hi)}</option>
+                  <option key={ex.id} value={ex.id}>
+                    {pick(ex.name_en, ex.name_hi)}
+                  </option>
                 ))}
               </select>
             </div>
 
-            <div className="qz-field">
-              <label className="qz-label" htmlFor="pr-subj">Subject</label>
-              <select
-                id="pr-subj"
-                className="qz-select"
-                value={subjectId}
-                onChange={(e) => {
-                  setSubjectId(e.target.value);
-                  setChapterId('');
-                  setTopicId('');
-                }}
-              >
-                <option value="">{t('practice.all')}</option>
-                {filteredSubjects.map((s) => (
-                  <option key={s.id} value={s.id}>{pick(s.name_en, s.name_hi)}</option>
-                ))}
-              </select>
-            </div>
+            {['subject', 'chapter', 'topic', 'custom', 'pyq'].includes(mode) && (
+              <div className="qz-field">
+                <label className="qz-label">{t('practice.modeSubject')}</label>
+                <select
+                  className="qz-select"
+                  value={subjectId}
+                  onChange={(e) => {
+                    setSubjectId(e.target.value);
+                    setChapterId('');
+                    setTopicId('');
+                  }}
+                >
+                  <option value="">{t('practice.all')}</option>
+                  {visibleSubjects.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {pick(s.name_en, s.name_hi)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {['chapter', 'topic', 'custom'].includes(mode) && (
+              <div className="qz-field">
+                <label className="qz-label">{t('practice.modeChapter')}</label>
+                <select
+                  className="qz-select"
+                  value={chapterId}
+                  onChange={(e) => {
+                    setChapterId(e.target.value);
+                    setTopicId('');
+                  }}
+                >
+                  <option value="">{t('practice.all')}</option>
+                  {visibleChapters.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {pick(c.name_en, c.name_hi)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {['topic', 'custom'].includes(mode) && (
+              <div className="qz-field">
+                <label className="qz-label">{t('practice.modeTopic')}</label>
+                <select className="qz-select" value={topicId} onChange={(e) => setTopicId(e.target.value)}>
+                  <option value="">{t('practice.all')}</option>
+                  {visibleTopics.map((tp) => (
+                    <option key={tp.id} value={tp.id}>
+                      {pick(tp.name_en, tp.name_hi)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="qz-field">
-              <label className="qz-label" htmlFor="pr-chap">Chapter</label>
-              <select
-                id="pr-chap"
-                className="qz-select"
-                value={chapterId}
-                onChange={(e) => {
-                  setChapterId(e.target.value);
-                  setTopicId('');
-                }}
-              >
-                <option value="">{t('practice.all')}</option>
-                {filteredChapters.map((c) => (
-                  <option key={c.id} value={c.id}>{pick(c.name_en, c.name_hi)}</option>
-                ))}
-              </select>
-            </div>
-
-            <div className="qz-field">
-              <label className="qz-label" htmlFor="pr-topic">Topic</label>
-              <select
-                id="pr-topic"
-                className="qz-select"
-                value={topicId}
-                onChange={(e) => setTopicId(e.target.value)}
-              >
-                <option value="">{t('practice.all')}</option>
-                {filteredTopics.map((tp) => (
-                  <option key={tp.id} value={tp.id}>{pick(tp.name_en, tp.name_hi)}</option>
-                ))}
-              </select>
-            </div>
-
-            <div className="qz-field">
-              <label className="qz-label" htmlFor="pr-diff">{t('practice.difficulty')}</label>
-              <select
-                id="pr-diff"
-                className="qz-select"
-                value={difficulty}
-                onChange={(e) => setDifficulty(e.target.value)}
-              >
+              <label className="qz-label">{t('practice.difficulty')}</label>
+              <select className="qz-select" value={difficulty} onChange={(e) => setDifficulty(e.target.value)}>
                 <option value="">{t('practice.all')}</option>
                 <option value="easy">{t('practice.easy')}</option>
                 <option value="medium">{t('practice.medium')}</option>
@@ -527,57 +605,57 @@ export function PracticePage() {
             </div>
 
             <div className="qz-field">
-              <label className="qz-label" htmlFor="pr-count">{t('practice.questionCount')}</label>
+              <label className="qz-label">{t('practice.feedbackMode')}</label>
               <select
-                id="pr-count"
                 className="qz-select"
-                value={limit}
-                onChange={(e) => setLimit(Number(e.target.value))}
+                value={feedbackMode}
+                onChange={(e) => setFeedbackMode(e.target.value as 'learning' | 'test')}
               >
-                {[5, 10, 20, 30, 50].map((n) => (
-                  <option key={n} value={n}>{n}</option>
+                <option value="learning">{t('practice.learningMode')}</option>
+                <option value="test">{t('practice.testMode')}</option>
+              </select>
+            </div>
+
+            <div className="qz-field">
+              <label className="qz-label">{t('practice.questionCount')}</label>
+              <select className="qz-select" value={limit} onChange={(e) => setLimit(Number(e.target.value))}>
+                {[5, 10, 15, 25, 50].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
                 ))}
               </select>
             </div>
           </div>
 
-          <div className="qz-field">
-            <span className="qz-label">{t('practice.feedbackMode')}</span>
-            <div className="qz-row">
-              <button
-                type="button"
-                className={`qz-btn qz-btn-sm ${feedbackMode === 'learning' ? 'qz-btn-primary' : 'qz-btn-secondary'}`}
-                onClick={() => setFeedbackMode('learning')}
-              >
-                {t('practice.learningMode')}
-              </button>
-              <button
-                type="button"
-                className={`qz-btn qz-btn-sm ${feedbackMode === 'test' ? 'qz-btn-primary' : 'qz-btn-secondary'}`}
-                onClick={() => setFeedbackMode('test')}
-              >
-                {t('practice.testMode')}
-              </button>
-            </div>
+          <div className="qz-row">
+            <button
+              type="button"
+              className="qz-btn qz-btn-primary qz-btn-mobile-full"
+              disabled={starting}
+              onClick={() => void startSession()}
+            >
+              <IconPlayerPlay size={17} />
+              {starting ? t('app.loading') : t('practice.startSession')}
+            </button>
           </div>
-
-          <button type="button" className="qz-btn qz-btn-primary" onClick={() => void startSession()} disabled={starting}>
-            <IconPlayerPlay size={18} aria-hidden="true" />
-            {starting ? t('app.loading') : t('practice.start')}
-          </button>
         </div>
       )}
 
-      {history.length > 0 && (
-        <div className="qz-card qz-stack">
-          <h3>Recent Practice History</h3>
+      {/* Practice History */}
+      <div className="qz-stack-sm">
+        <h2 className="qz-section-title">{t('practice.history')}</h2>
+        {history.length === 0 ? (
+          <EmptyState title={t('practice.emptyTitle')} body={t('practice.emptyBody')} icon={<IconBook size={24} />} />
+        ) : (
           <div className="qz-table-wrap">
             <table className="qz-table">
               <thead>
                 <tr>
                   <th>Mode</th>
-                  <th>Score</th>
+                  <th>Feedback</th>
                   <th>Correct</th>
+                  <th>Score</th>
                   <th>Status</th>
                   <th>Date</th>
                 </tr>
@@ -585,18 +663,23 @@ export function PracticePage() {
               <tbody>
                 {history.map((h) => (
                   <tr key={h.id}>
-                    <td>{h.mode}</td>
+                    <td style={{ textTransform: 'capitalize', fontWeight: 500 }}>{h.mode}</td>
+                    <td style={{ textTransform: 'capitalize' }}>{h.feedback_mode}</td>
+                    <td className="tabular-nums">
+                      {h.correct_count} / {h.total_questions}
+                    </td>
                     <td className="tabular-nums">{formatScore(h.score)}</td>
-                    <td className="tabular-nums">{h.correct_count}/{h.total_questions}</td>
-                    <td><StatusChip label={h.status} tone={h.status === 'COMPLETED' ? 'success' : 'warning'} /></td>
-                    <td>{formatDateShort(h.created_at)}</td>
+                    <td>
+                      <StatusChip status={h.status === 'COMPLETED' ? 'PUBLISHED' : 'IN_PROGRESS'} />
+                    </td>
+                    <td className="qz-muted tabular-nums">{formatDateTime(h.created_at)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

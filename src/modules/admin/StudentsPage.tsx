@@ -1,94 +1,141 @@
-import { useEffect, useState, useCallback } from 'react';
-import { IconSearch, IconBan, IconCheck } from '@tabler/icons-react';
+import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useI18n } from '@/i18n';
-import { EmptyState, SkeletonList, ErrorState, StatusChip, ConfirmDialog, useToast } from '@/components/ui';
+import { ConfirmDialog, EmptyState, SkeletonList, StatusChip, useToast } from '@/components/ui';
+import { formatDateTime } from '@/core/format';
 
 interface StudentRow {
   id: string;
   full_name: string | null;
   handle: string | null;
   status: string;
-  role_key: string;
+  language: string;
+  daily_goal_questions: number;
   created_at: string;
 }
 
-export function StudentsPage() {
+export default function StudentsPage() {
   const { t } = useI18n();
-  const { pushToast } = useToast();
+  const { toast } = useToast();
   const [students, setStudents] = useState<StudentRow[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
   const [search, setSearch] = useState('');
-  const [actionTarget, setActionTarget] = useState<{ id: string; action: 'SUSPENDED' | 'ACTIVE' } | null>(null);
-  const [acting, setActing] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<string>('');
+  const [loading, setLoading] = useState(true);
+  const [confirmRow, setConfirmRow] = useState<StudentRow | null>(null);
+  const [reason, setReason] = useState('');
 
   const load = useCallback(async () => {
-    setLoading(true); setError('');
-    try {
-      const { data, error: e } = await supabase.from('profiles').select('id, full_name, handle, status, role_key, created_at').eq('role_key', 'student').order('created_at', { ascending: false }).limit(200);
-      if (e) throw e;
-      setStudents(data ?? []);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Load failed');
-    } finally { setLoading(false); }
-  }, []);
+    setLoading(true);
+    let q = supabase
+      .from('profiles')
+      .select('id, full_name, handle, status, language, daily_goal_questions, created_at')
+      .eq('role_key', 'student')
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (statusFilter) q = q.eq('status', statusFilter);
+    const { data } = await q;
+    setStudents((data ?? []) as StudentRow[]);
+    setLoading(false);
+  }, [statusFilter]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+  }, [load]);
 
-  const handleAction = async () => {
-    if (!actionTarget) return;
-    setActing(true);
-    try {
-      const { error: e } = await supabase.rpc('admin_manage_student', {
-        p_user_id: actionTarget.id,
-        p_status: actionTarget.action,
-      });
-      if (e) throw e;
-      pushToast(actionTarget.action === 'SUSPENDED' ? 'Student suspended' : 'Student reactivated', 'success');
-      setActionTarget(null);
-      void load();
-    } catch (err: unknown) {
-      pushToast(err instanceof Error ? err.message : 'Action failed', 'error');
-    } finally { setActing(false); }
+  const toggleStatus = async (s: StudentRow) => {
+    const next = s.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE';
+    const { error } = await supabase.rpc('admin_manage_student', {
+      p_user_id: s.id,
+      p_status: next,
+      p_reason: reason.trim() || `Changed to ${next} via Admin Panel`,
+    });
+    setConfirmRow(null);
+    setReason('');
+    if (error) {
+      toast(error.message, 'error');
+      return;
+    }
+    toast(`User status set to ${next}`, 'success');
+    void load();
   };
 
   const filtered = students.filter((s) => {
-    if (!search) return true;
-    const q = search.toLowerCase();
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
     return (s.full_name ?? '').toLowerCase().includes(q) || (s.handle ?? '').toLowerCase().includes(q);
   });
 
-  if (loading) return <SkeletonList count={5} />;
-  if (error) return <ErrorState message={error} onRetry={load} />;
-
   return (
-    <div className="qz-container qz-stack">
-      <h2>{t('admin.students')} ({filtered.length})</h2>
-      <div className="qz-row">
-        <IconSearch size={16} />
-        <input className="qz-input" placeholder="Search by name or handle…" value={search} onChange={(e) => setSearch(e.target.value)} style={{ flex: 1 }} />
+    <div className="qz-stack">
+      <div className="qz-page-header">
+        <div>
+          <h1 className="qz-page-title">{t('admin.students')}</h1>
+          <p className="qz-page-subtitle">View registered students and manage account status</p>
+        </div>
       </div>
 
-      {filtered.length === 0 ? (
-        <EmptyState title={t('admin.noStudents')} description="No students have registered yet." />
+      <div className="qz-row-between">
+        <div className="qz-row">
+          {['', 'ACTIVE', 'SUSPENDED'].map((st) => (
+            <button
+              key={st || 'ALL'}
+              type="button"
+              className={`qz-btn qz-btn-sm ${statusFilter === st ? 'qz-btn-primary' : 'qz-btn-secondary'}`}
+              onClick={() => setStatusFilter(st)}
+            >
+              {st || 'All'}
+            </button>
+          ))}
+        </div>
+        <input
+          className="qz-input"
+          style={{ maxWidth: 280 }}
+          placeholder="Search name or @handle..."
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+      </div>
+
+      {loading ? (
+        <SkeletonList rows={3} />
+      ) : filtered.length === 0 ? (
+        <EmptyState title="No students found" body="Students will appear here once they create accounts." />
       ) : (
         <div className="qz-table-wrap">
           <table className="qz-table">
-            <thead><tr><th>Name</th><th>Handle</th><th>Status</th><th>Joined</th><th></th></tr></thead>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Handle</th>
+                <th>Language</th>
+                <th>Daily Goal</th>
+                <th>Status</th>
+                <th>Joined</th>
+                <th>Action</th>
+              </tr>
+            </thead>
             <tbody>
               {filtered.map((s) => (
                 <tr key={s.id}>
-                  <td>{s.full_name ?? '—'}</td>
+                  <td style={{ fontWeight: 500 }}>{s.full_name || '—'}</td>
                   <td className="qz-muted">{s.handle ? `@${s.handle}` : '—'}</td>
-                  <td><StatusChip label={s.status} tone={s.status === 'ACTIVE' ? 'success' : 'danger'} /></td>
-                  <td className="qz-muted">{new Date(s.created_at).toLocaleDateString()}</td>
+                  <td>{s.language.toUpperCase()}</td>
+                  <td className="tabular-nums">{s.daily_goal_questions}</td>
                   <td>
-                    {s.status === 'ACTIVE' ? (
-                      <button className="qz-btn qz-btn-ghost qz-btn-sm" onClick={() => setActionTarget({ id: s.id, action: 'SUSPENDED' })}><IconBan size={14} /></button>
-                    ) : (
-                      <button className="qz-btn qz-btn-ghost qz-btn-sm" onClick={() => setActionTarget({ id: s.id, action: 'ACTIVE' })}><IconCheck size={14} /></button>
-                    )}
+                    <StatusChip status={s.status} />
+                  </td>
+                  <td className="qz-muted tabular-nums">{formatDateTime(s.created_at)}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className={`qz-btn qz-btn-sm ${s.status === 'ACTIVE' ? 'qz-btn-danger' : 'qz-btn-secondary'}`}
+                      onClick={() => {
+                        setConfirmRow(s);
+                        setReason('');
+                      }}
+                    >
+                      {s.status === 'ACTIVE' ? 'Suspend' : 'Reactivate'}
+                    </button>
                   </td>
                 </tr>
               ))}
@@ -98,14 +145,23 @@ export function StudentsPage() {
       )}
 
       <ConfirmDialog
-        open={!!actionTarget}
-        title={actionTarget?.action === 'SUSPENDED' ? 'Suspend Student' : 'Reactivate Student'}
-        body={actionTarget?.action === 'SUSPENDED' ? 'Suspended students cannot log in. Continue?' : 'Reactivate this student account?'}
-        danger={actionTarget?.action === 'SUSPENDED'}
-        busy={acting}
-        onConfirm={() => void handleAction()}
-        onCancel={() => setActionTarget(null)}
-      />
+        open={Boolean(confirmRow)}
+        title={confirmRow?.status === 'ACTIVE' ? 'Suspend student account?' : 'Reactivate student account?'}
+        body={`Confirm status change for ${confirmRow?.full_name || confirmRow?.handle || 'this user'}.`}
+        danger={confirmRow?.status === 'ACTIVE'}
+        onCancel={() => setConfirmRow(null)}
+        onConfirm={() => confirmRow && void toggleStatus(confirmRow)}
+      >
+        <div className="qz-field">
+          <label className="qz-label">Audit reason (optional)</label>
+          <input
+            className="qz-input"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="Reason recorded in Audit Log"
+          />
+        </div>
+      </ConfirmDialog>
     </div>
   );
 }

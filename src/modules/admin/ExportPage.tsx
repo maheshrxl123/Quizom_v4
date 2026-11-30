@@ -1,67 +1,102 @@
 import { useState } from 'react';
-import { IconDatabaseExport, IconDownload } from '@tabler/icons-react';
+import { IconCheck, IconDownload } from '@tabler/icons-react';
 import { supabase } from '@/lib/supabase';
 import { useI18n } from '@/i18n';
-import { EmptyState, useToast } from '@/components/ui';
+import { useToast } from '@/components/ui';
 
-export function ExportPage() {
+async function sha256Hex(text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export default function ExportPage() {
   const { t } = useI18n();
-  const { pushToast } = useToast();
+  const { toast } = useToast();
   const [exporting, setExporting] = useState(false);
-  const [data, setData] = useState<string | null>(null);
+  const [lastExport, setLastExport] = useState<{
+    filename: string;
+    checksum: string;
+    counts: Record<string, number>;
+  } | null>(null);
 
-  const doExport = async () => {
+  const exportJson = async () => {
     setExporting(true);
-    try {
-      const { data: result, error: e } = await supabase.rpc('admin_export_content');
-      if (e) throw e;
-      const json = JSON.stringify(result, null, 2);
-      setData(json);
-      pushToast('Export complete', 'success');
-    } catch (err: unknown) {
-      pushToast(err instanceof Error ? err.message : 'Export failed', 'error');
-    } finally { setExporting(false); }
-  };
+    const { data, error } = await supabase.rpc('admin_export_content');
+    setExporting(false);
+    if (error) {
+      toast(error.message, 'error');
+      return;
+    }
+    const payload = (data ?? {}) as Record<string, unknown>;
+    const jsonText = JSON.stringify(payload, null, 2);
+    const checksum = await sha256Hex(jsonText);
+    const filename = `quizom-content-export-${new Date().toISOString().slice(0, 10)}.json`;
 
-  const downloadJson = () => {
-    if (!data) return;
-    const blob = new Blob([data], { type: 'application/json' });
+    const blob = new Blob([jsonText], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `quizom-export-${new Date().toISOString().split('T')[0]}.json`;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
+
+    const counts: Record<string, number> = {};
+    for (const [k, v] of Object.entries(payload)) {
+      if (Array.isArray(v)) counts[k] = v.length;
+    }
+    setLastExport({ filename, checksum, counts });
+    toast('Content exported with SHA-256 checksum', 'success');
   };
 
   return (
-    <div className="qz-container qz-stack" style={{ maxWidth: 600 }}>
-      <h2>{t('admin.export')}</h2>
-      <p className="qz-muted">Export all categories, exams, questions, and tests as a JSON file for backup or migration.</p>
-
-      <div className="qz-card qz-stack" style={{ alignItems: 'center', padding: 32 }}>
-        <IconDatabaseExport size={32} color="var(--primary)" />
-        <button className="qz-btn qz-btn-primary" disabled={exporting} onClick={() => void doExport()}>
-          {exporting ? 'Exporting…' : 'Export Content'}
-        </button>
+    <div className="qz-container--narrow qz-stack">
+      <div className="qz-page-header">
+        <div>
+          <h1 className="qz-page-title">{t('admin.export')}</h1>
+          <p className="qz-page-subtitle">Portable JSON backup of platform taxonomy, questions, solutions, and tests</p>
+        </div>
       </div>
 
-      {data && (
-        <div className="qz-card qz-stack">
-          <div className="qz-row" style={{ justifyContent: 'space-between' }}>
-            <span>{(data.length / 1024).toFixed(1)} KB</span>
-            <button className="qz-btn qz-btn-secondary qz-btn-sm" onClick={downloadJson}>
-              <IconDownload size={14} /> Download JSON
-            </button>
-          </div>
-          <pre style={{ maxHeight: 300, overflow: 'auto', fontSize: 'var(--text-xs)', background: 'var(--neutral-50)', padding: 12, borderRadius: 8 }}>
-            {data.substring(0, 2000)}{data.length > 2000 ? '\n…(truncated)' : ''}
-          </pre>
+      <div className="qz-card qz-stack-sm">
+        <p style={{ margin: 0, fontSize: 14.5 }}>
+          Exports taxonomy, exam configs, questions, options, answer keys, solutions, and test definitions as portable
+          JSON.
+        </p>
+        <p className="qz-muted" style={{ margin: 0 }}>
+          Security guarantee: Integration secrets, encryption keys, and private student records are never included in
+          content exports.
+        </p>
+        <div style={{ marginTop: 6 }}>
+          <button type="button" className="qz-btn qz-btn-primary" disabled={exporting} onClick={() => void exportJson()}>
+            <IconDownload size={16} />
+            {exporting ? t('app.loading') : 'Download Content JSON'}
+          </button>
         </div>
-      )}
+      </div>
 
-      {!data && !exporting && (
-        <EmptyState title="No export yet" description="Click Export Content to generate a JSON snapshot." />
+      {lastExport && (
+        <div className="qz-card qz-stack-sm">
+          <div className="qz-row" style={{ color: 'var(--success-text)', fontWeight: 600 }}>
+            <IconCheck size={18} />
+            <span>Export complete: {lastExport.filename}</span>
+          </div>
+          <div className="qz-surface-muted" style={{ fontSize: 12.5, wordBreak: 'break-all' }}>
+            <div className="qz-muted" style={{ marginBottom: 4 }}>
+              SHA-256 Integrity Checksum
+            </div>
+            <code style={{ fontFamily: 'var(--font-mono)' }}>{lastExport.checksum}</code>
+          </div>
+          <div className="qz-meta-row tabular-nums" style={{ fontSize: 12.5 }}>
+            {Object.entries(lastExport.counts).map(([k, count]) => (
+              <span key={k}>
+                {k}: <strong>{count}</strong>
+              </span>
+            ))}
+          </div>
+        </div>
       )}
     </div>
   );

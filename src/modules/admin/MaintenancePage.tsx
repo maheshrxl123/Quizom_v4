@@ -1,67 +1,115 @@
-import { useState } from 'react';
-import { IconTools } from '@tabler/icons-react';
+import React, { useEffect, useState } from 'react';
+import { IconAlertTriangle } from '@tabler/icons-react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/app/AuthContext';
 import { useI18n } from '@/i18n';
-import { useToast, StatusChip } from '@/components/ui';
+import { ConfirmDialog, StatusChip, useToast } from '@/components/ui';
 
-export function MaintenancePage() {
+export default function MaintenancePage() {
   const { publicSettings, refreshConfig } = useAuth();
   const { t } = useI18n();
-  const { pushToast } = useToast();
-  const [enabled, setEnabled] = useState(publicSettings.maintenance.enabled);
-  const [messageEn, setMessageEn] = useState(publicSettings.maintenance.message_en);
-  const [messageHi, setMessageHi] = useState(publicSettings.maintenance.message_hi);
+  const { toast } = useToast();
+
+  const [enabled, setEnabled] = useState(Boolean(publicSettings.maintenance?.enabled));
+  const [msgEn, setMsgEn] = useState(publicSettings.maintenance?.message_en ?? '');
+  const [msgHi, setMsgHi] = useState(publicSettings.maintenance?.message_hi ?? '');
+  const [confirmEnableOpen, setConfirmEnableOpen] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const save = async () => {
+  // Sync local state when publicSettings refreshes
+  useEffect(() => {
+    setEnabled(Boolean(publicSettings.maintenance?.enabled));
+    setMsgEn(publicSettings.maintenance?.message_en ?? '');
+    setMsgHi(publicSettings.maintenance?.message_hi ?? '');
+  }, [publicSettings.maintenance]);
+
+  const persistMaintenance = async () => {
     setSaving(true);
-    try {
-      const { error: e } = await supabase.from('settings').upsert(
-        { key: 'platform.maintenance', value: { enabled, message_en: messageEn, message_hi: messageHi }, is_public: true },
-        { onConflict: 'key' },
-      );
-      if (e) throw e;
-      pushToast(enabled ? 'Maintenance mode ON' : 'Maintenance mode OFF', 'success');
-      void refreshConfig();
-    } catch (err: unknown) {
-      pushToast(err instanceof Error ? err.message : 'Save failed', 'error');
-    } finally { setSaving(false); }
+    const { error } = await supabase.from('settings').upsert(
+      {
+        key: 'platform.maintenance',
+        value: { enabled, message_en: msgEn.trim(), message_hi: msgHi.trim() },
+        is_public: true,
+      } as never,
+      { onConflict: 'key' },
+    );
+    setSaving(false);
+    setConfirmEnableOpen(false);
+    if (error) {
+      toast(error.message, 'error');
+      return;
+    }
+    await refreshConfig();
+    toast(enabled ? 'Maintenance mode enabled' : 'Maintenance mode disabled', 'success');
+  };
+
+  const onSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (enabled && !publicSettings.maintenance?.enabled) {
+      setConfirmEnableOpen(true);
+      return;
+    }
+    void persistMaintenance();
   };
 
   return (
-    <div className="qz-container qz-stack" style={{ maxWidth: 600 }}>
-      <h2>{t('admin.maintenance')}</h2>
-
-      <div className="qz-card qz-stack">
-        <div className="qz-row" style={{ justifyContent: 'space-between' }}>
-          <div className="qz-row" style={{ gap: 8 }}>
-            <IconTools size={20} color={enabled ? 'var(--warning)' : 'var(--muted)'} />
-            <strong>Maintenance Mode</strong>
-          </div>
-          <StatusChip label={enabled ? 'ON' : 'OFF'} tone={enabled ? 'warning' : 'success'} />
+    <form className="qz-container--narrow qz-stack" onSubmit={onSubmit}>
+      <div className="qz-page-header">
+        <div>
+          <h1 className="qz-page-title">{t('admin.maintenance')}</h1>
+          <p className="qz-page-subtitle">Temporarily pause student access while Super Admin retains full control</p>
         </div>
+        <StatusChip status={publicSettings.maintenance?.enabled ? 'SUSPENDED' : 'ACTIVE'} />
+      </div>
 
-        <label className="qz-row" style={{ gap: 8 }}>
+      <div className="qz-card qz-stack-sm">
+        <label className="qz-row" style={{ gap: 10, cursor: 'pointer', fontWeight: 500 }}>
           <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-          Enable maintenance mode (blocks all non-admin students)
+          Enable Maintenance Mode (students see maintenance screen; admins retain access)
         </label>
 
-        <div className="qz-field">
-          <label className="qz-label">Message (EN)</label>
-          <textarea className="qz-input" rows={2} value={messageEn} onChange={(e) => setMessageEn(e.target.value)} />
-        </div>
-        <div className="qz-field">
-          <label className="qz-label">Message (HI)</label>
-          <textarea className="qz-input" rows={2} value={messageHi} onChange={(e) => setMessageHi(e.target.value)} />
-        </div>
+        {enabled && (
+          <div className="qz-callout qz-callout--warning qz-row">
+            <IconAlertTriangle size={18} />
+            <span>When enabled, all student routes show the maintenance notice below.</span>
+          </div>
+        )}
 
-        <div style={{ textAlign: 'right' }}>
-          <button className="qz-btn qz-btn-primary" disabled={saving} onClick={() => void save()}>
-            {saving ? 'Saving…' : t('app.save')}
+        <div className="qz-field">
+          <label className="qz-label">Maintenance Notice (English)</label>
+          <textarea
+            className="qz-textarea"
+            value={msgEn}
+            onChange={(e) => setMsgEn(e.target.value)}
+            placeholder="We are upgrading Quizom and will be back shortly."
+          />
+        </div>
+        <div className="qz-field">
+          <label className="qz-label">Maintenance Notice (Hindi)</label>
+          <textarea
+            className="qz-textarea"
+            value={msgHi}
+            onChange={(e) => setMsgHi(e.target.value)}
+            placeholder="हम क्विज़ोम का रखरखाव कर रहे हैं और शीघ्र वापस आएँगे।"
+          />
+        </div>
+        <div>
+          <button type="submit" className="qz-btn qz-btn-primary" disabled={saving}>
+            {saving ? t('app.loading') : t('app.save')}
           </button>
         </div>
       </div>
-    </div>
+
+      <ConfirmDialog
+        open={confirmEnableOpen}
+        title="Enable Maintenance Mode now?"
+        body="Non-admin users will immediately be redirected to the Maintenance screen until you turn it back off."
+        danger
+        confirmLabel="Enable Maintenance Mode"
+        loading={saving}
+        onCancel={() => setConfirmEnableOpen(false)}
+        onConfirm={() => void persistMaintenance()}
+      />
+    </form>
   );
 }
